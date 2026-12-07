@@ -369,8 +369,10 @@ async function openConversation(conv) {
   $("messages").innerHTML = "";
   $("typing").textContent = "";
   $("room-avatar").classList.remove("hidden");
-  $("room-avatar").replaceWith(makeAvatar(convTitle(conv)));
-  $("room-avatar").id = "room-avatar";
+  // إصلاح: الأفاتار الجديد يحمل المعرف مباشرة — كان الاستبدال يترك id=null فيكسر الفتح
+  const roomAvatar = makeAvatar(convTitle(conv));
+  roomAvatar.id = "room-avatar";
+  $("room-avatar").replaceWith(roomAvatar);
 
   state.socket.emit("join", { conversationId: conv.id });
 

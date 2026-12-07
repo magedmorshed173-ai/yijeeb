@@ -23,7 +23,14 @@ app.set("trust proxy", 1);
 app.use(security.securityHeaders);
 app.use(security.requireJson);
 app.use(express.json({ limit: "64kb" }));
-app.use(express.static(path.join(__dirname, "..", "app"), { maxAge: "1h" }));
+// إصلاح: لا تخزين عميق للواجهة — إعادة تحقق عبر ETag (304 للملفات دون تغيير).
+// كان maxAge:1h يمنع المستخدمين من الحصول على تحديثات الواجهة فور نشرها.
+app.use(express.static(path.join(__dirname, "..", "app"), { etag: true, lastModified: true, setHeaders(res, p) {
+  // ملفات الأيقونات والمانيفست يمكن تخزينها يومًا كاملًا (نادرًا ما تتغير)
+  if (p.includes(`${path.sep}icons${path.sep}`) || p.endsWith("manifest.json") || p.endsWith("sw.js")) {
+    res.setHeader("Cache-Control", "public, max-age=86400");
+  }
+} }));
 
 // Rate limits
 app.use("/api/auth/login", security.authLimiter);

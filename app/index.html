@@ -9,7 +9,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800;900&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/style.css" />
+  <link rel="stylesheet" href="/style.css?v=4" />
   <title>يجيب — دردشة</title>
 </head>
 <body>
@@ -55,6 +55,7 @@
       <button id="call-video" class="icon hidden" title="🎥">🎥</button>
       <button id="new-chat" class="icon" title="+">+</button>
       <button id="stories-btn" class="icon" title="◉">◉</button>
+      <button id="assistant-btn" class="icon asst-btn" title="✦">✦</button>
       <button id="settings-btn" class="icon" title="⚙">⚙</button>
       <button id="rotate-key" class="icon hidden" title="🔄">🔄</button>
       <button id="logout" class="icon" title="⎋">⎋</button>
@@ -163,6 +164,33 @@
   </div>
 </section>
 
+<!-- ===== ASSISTANT PANEL (مساعد يجيب — وكيل محاكم داخل العميل) ===== -->
+<section id="asst-panel" class="asst-panel hidden">
+  <div class="asst-head">
+    <div class="asst-head-l">
+      <span class="asst-star">✦</span>
+      <div>
+        <h3 data-i18n="asstName">مساعد يجيب</h3>
+        <small data-i18n="asstSub">محلي · محاكم · يحترم التشفير</small>
+      </div>
+    </div>
+    <button id="asst-close" class="icon">✕</button>
+  </div>
+  <div class="asst-chips">
+    <button class="asst-chip" data-q="مساعدة">؟ <span data-i18n="asstChipHelp">مساعدة</span></button>
+    <button class="asst-chip" data-q="لخص المحادثة">✎ <span data-i18n="asstChipSum">لخّص</span></button>
+    <button class="asst-chip" data-q="إحصائيات المحادثة">▤ <span data-i18n="asstChipStats">إحصائيات</span></button>
+    <button class="asst-chip" data-q="تذكيراتي">⏰ <span data-i18n="asstChipRem">تذكيراتي</span></button>
+    <button class="asst-chip" data-q="سجل التدقيق">⛓ <span data-i18n="asstChipAudit">التدقيق</span></button>
+  </div>
+  <div id="asst-msgs" class="asst-msgs"></div>
+  <p id="asst-typing" class="asst-typing hidden" data-i18n="asstThinking">يفكّر…</p>
+  <form id="asst-form" class="asst-composer">
+    <input id="asst-input" autocomplete="off" data-i18n-ph="asstPh" placeholder="اسأل المساعد… ابحث، ترجم، لخّص، ذكّرني" maxlength="500" />
+    <button type="submit" class="send">➤</button>
+  </form>
+</section>
+
 <div id="upload-status" class="upload-status hidden">
   <div class="upload-bar"><div id="upload-progress"></div></div>
   <span id="upload-label">جاري الرفع...</span>
@@ -186,8 +214,9 @@
 </section>
 
 <script src="/socket.io/socket.io.js"></script>
-<script src="/i18n.js"></script>
-<script src="/crypto.js"></script>
-<script src="/app.js"></script>
+<script src="/i18n.js?v=4"></script>
+<script src="/crypto.js?v=4"></script>
+<script src="/app.js?v=4"></script>
+<script src="/assistant.js?v=4"></script>
 </body>
 </html>
