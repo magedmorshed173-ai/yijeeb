@@ -179,6 +179,7 @@ JWT_SECRET=$(node -e "console.log(require('crypto').randomBytes(48).toString('he
 | **+** | تشغيل على كل المنصات: Termux / ويندوز / لينكس / ماك / Docker + صفحة تحميل | ✅ |
 | **4** | تطبيقات iOS / Android (React Native) + متاجر | ⏳ التالية |
 | **5** | تشفير متقدم (Double Ratchet) + رسائل مختفية | ⏳ |
+| **بحوث** | المسح التنافسي الشامل (15 منافسًا، مصفوفة ميزات، RICE/ICE، 74 مصدرًا) | ✅ [docs/competitive-analysis.md](docs/competitive-analysis.md) |
 
 ## التقنيات
 
