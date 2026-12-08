@@ -180,6 +180,7 @@ JWT_SECRET=$(node -e "console.log(require('crypto').randomBytes(48).toString('he
 | **4** | تطبيقات iOS / Android (React Native) + متاجر | ⏳ التالية |
 | **5** | تشفير متقدم (Double Ratchet) + رسائل مختفية | ⏳ |
 | **بحوث** | المسح التنافسي الشامل (15 منافسًا، مصفوفة ميزات، RICE/ICE، 74 مصدرًا) | ✅ [docs/competitive-analysis.md](docs/competitive-analysis.md) |
+| **جودة** | المراجعة الدقيقة الشاملة للكود — 25 ملاحظة، 13 إصلاحًا مطبقًا مع اختبار دخاني | ✅ [docs/code-review.md](docs/code-review.md) |
 
 ## التقنيات
 

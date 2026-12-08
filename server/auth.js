@@ -16,7 +16,8 @@ if (!process.env.JWT_SECRET && process.env.NODE_ENV === "production") {
 const USERNAME_RE = /^[a-zA-Z0-9_]{3,24}$/;
 
 function signToken(user) {
-  return jwt.sign({ sub: user.id, username: user.username }, JWT_SECRET, { expiresIn: JWT_EXPIRES });
+  // إصلاح H-05: الرمز مختوم بإصدار token_version — رفع الإصدار يقتل كل الجلسات القديمة فورًا
+  return jwt.sign({ sub: user.id, username: user.username, tv: user.token_version || 0 }, JWT_SECRET, { expiresIn: JWT_EXPIRES });
 }
 function verifyToken(token) {
   try { return jwt.verify(token, JWT_SECRET); } catch { return null; }
@@ -29,6 +30,8 @@ function authRequired(req, res, next) {
   if (!p) return res.status(401).json({ error: "unauthorized" });
   const user = stmts.findUserById.get(p.sub);
   if (!user) return res.status(401).json({ error: "unauthorized" });
+  // إصلاح H-05: رمز بإصدار أقدم من الحالي (بعد تغيير كلمة المرور) مرفوض
+  if ((p.tv || 0) !== (user.token_version || 0)) return res.status(401).json({ error: "unauthorized" });
   req.user = user;
   next();
 }
@@ -65,7 +68,9 @@ router.post("/login", async (req, res) => {
   if (!row) return res.status(401).json({ error: "wrong credentials" });
   const ok = await bcrypt.compare(password, row.password_hash);
   if (!ok) return res.status(401).json({ error: "wrong credentials" });
-  const user = { id: row.id, username: row.username, locale: row.locale, public_key: row.public_key, created_at: row.created_at };
+  // إصلاح H-05 (تكميل): كائن المستخدم يجب أن يحمل token_version — كان تسجيل الدخول
+  // يصدر رمزًا بـ tv=0 بعد أي رفع للإصدار فيفشل الدخول التالي
+  const user = { id: row.id, username: row.username, locale: row.locale, public_key: row.public_key, created_at: row.created_at, token_version: row.token_version || 0 };
   res.json({ token: signToken(user), user });
 });
 
@@ -92,7 +97,9 @@ router.post("/change-password", authRequired, async (req, res) => {
   const ok = await bcrypt.compare(oldPassword, row.password_hash);
   if (!ok) return res.status(401).json({ error: "wrong password" });
   stmts.updatePassword.run(await bcrypt.hash(newPassword, 10), req.user.id);
-  res.json({ ok: true });
+  stmts.bumpTokenVersion.run(req.user.id);
+  // إصلاح H-05: إبطال كل الجلسات القديمة فورًا — يتضمن الرمز الحالي نفسه
+  res.json({ ok: true, relogin: true });
 });
 
 // ===== Key Backup =====

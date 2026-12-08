@@ -882,12 +882,14 @@ $("pass-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   $("pass-msg").textContent = "";
   try {
-    await api("/api/auth/change-password", {
+    const r = await api("/api/auth/change-password", {
       method: "POST",
       body: JSON.stringify({ oldPassword: $("old-pass").value, newPassword: $("new-pass").value }),
     });
-    $("pass-msg").textContent = "✓ " + t("passChanged");
+    // إصلاح H-05: الخادم يرفع token_version فتُبطَل كل الجلسات القديمة — خروج فوري وإعادة دخول
+    $("pass-msg").textContent = "✓ " + t(r.relogin ? "passRelogin" : "passChanged");
     $("old-pass").value = ""; $("new-pass").value = "";
+    if (r.relogin) setTimeout(() => leaveApp(), 1800);
   } catch (err) { $("pass-msg").textContent = "✗ " + trError(err.message); }
 });
 $("push-btn").addEventListener("click", async () => {

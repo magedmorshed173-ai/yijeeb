@@ -50,6 +50,7 @@
   /* ================== 2) سجل التدقيق (سلسلة مجاميع) ==================
      كل حدث يُختم بـ SHA-256 متسلسلًا — أي عبث يُكتشف بالفحص. */
   const AUDIT_KEY = "yijeeb_audit_ledger";
+  const AUDIT_META_KEY = "yijeeb_audit_meta";
   const AUDIT_MAX = 500;
   let ledger = null;
 
@@ -58,6 +59,13 @@
     try { ledger = JSON.parse(localStorage.getItem(AUDIT_KEY) || "[]"); }
     catch { ledger = []; }
     return ledger;
+  }
+  // إصلاح M-02: عند اقتطاع السجل إلى AUDIT_MAX يفقد أول عنصر ربطه بـ GENESIS
+  // وكان verifyLedger يبلّغ كذبًا بـ«سلسلة مكسورة» بعد الحد 500. نحفظ قاعدة السلسلة
+  // (base_seq/base_prev) ونتحقق ضدها بدل GENESIS الثابت.
+  function loadMeta() {
+    try { return JSON.parse(localStorage.getItem(AUDIT_META_KEY)) || { base_seq: 1, base_prev: "GENESIS" }; }
+    catch { return { base_seq: 1, base_prev: "GENESIS" }; }
   }
   async function sha256(str) {
     const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(str));
@@ -78,13 +86,21 @@
     e.hash = await sha256([e.seq, e.ts, e.actor, e.action, e.detail, e.prev].join("|"));
     L.push(e);
     while (L.length > AUDIT_MAX) L.shift();
-    try { localStorage.setItem(AUDIT_KEY, JSON.stringify(L)); } catch {}
+    try {
+      localStorage.setItem(AUDIT_KEY, JSON.stringify(L));
+      const meta = loadMeta();
+      meta.base_seq = L[0].seq; meta.base_prev = L[0].prev;
+      localStorage.setItem(AUDIT_META_KEY, JSON.stringify(meta));
+    } catch {}
   }
   async function verifyLedger() {
     const L = loadLedger();
+    const meta = loadMeta();
     for (let i = 0; i < L.length; i++) {
       const e = L[i];
-      const expectedPrev = i === 0 ? "GENESIS" : L[i - 1].hash;
+      const expectedPrev = i === 0
+        ? (meta.base_seq === e.seq ? meta.base_prev : "GENESIS")
+        : L[i - 1].hash;
       const hh = await sha256([e.seq, e.ts, e.actor, e.action, e.detail, e.prev].join("|"));
       if (e.prev !== expectedPrev || e.hash !== hh) {
         return { ok: false, brokenAt: e.seq };
@@ -613,7 +629,7 @@
     const yes = el("button", "primary", T("asstYes"));
     const no = el("button", "ghost", T("cancel"));
     yes.onclick = () => {
-      localStorage.removeItem(AUDIT_KEY); ledger = null;
+      localStorage.removeItem(AUDIT_KEY); localStorage.removeItem(AUDIT_META_KEY); ledger = null;
       clearApproval();
       audit("ledger.reset", "explicit user approval");
       bubble("assistant", "✓ " + T("asstAuditCleared"));

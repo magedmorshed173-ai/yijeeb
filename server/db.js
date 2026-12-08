@@ -114,6 +114,11 @@ CREATE TABLE IF NOT EXISTS device_tokens (
 CREATE INDEX IF NOT EXISTS idx_token_user ON device_tokens(user_id);
 `);
 
+// ترحيل H-05: إصدار الرموز — تغيير كلمة المرور يرفع الإصدار فتُرفض كل الجلسات القديمة
+// (IF NOT EXISTS غير مدعوم في ALTER TABLE — نُلتهم الخطأ إذا كان العمود موجودًا)
+try { db.exec("ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 0"); }
+catch (e) { /* العمود موجود مسبقًا — لا شيء */ }
+
 // ===== استعلامات جاهزة =====
 const stmts = {
   insertMessage: db.prepare(
@@ -127,7 +132,8 @@ const stmts = {
             deleted, edited_at
      FROM messages m
      WHERE conversation_id = ?
-     ORDER BY time DESC LIMIT ?`
+       AND (m.ephemeral_ttl = 0 OR (m.time + m.ephemeral_ttl * 1000) > ?)
+     ORDER BY time DESC, id DESC LIMIT ?`
   ),
   lastMsgId: db.prepare(`SELECT MAX(id) AS m FROM messages WHERE conversation_id = ?`),
   countMsgs: db.prepare(`SELECT COUNT(*) AS c FROM messages`),
@@ -135,7 +141,7 @@ const stmts = {
   countConvs: db.prepare(`SELECT COUNT(*) AS c FROM conversations`),
   countMsgs24h: db.prepare(`SELECT COUNT(*) AS c FROM messages WHERE time > ?`),
   findUserByUsername: db.prepare(`SELECT * FROM users WHERE username = ?`),
-  findUserById: db.prepare(`SELECT id, username, email, locale, public_key, created_at FROM users WHERE id = ?`),
+  findUserById: db.prepare(`SELECT id, username, email, locale, public_key, created_at, token_version FROM users WHERE id = ?`),
   insertUser: db.prepare(
     `INSERT INTO users (username, password_hash, public_key, locale, created_at) VALUES (?, ?, ?, ?, ?)`
   ),
@@ -204,7 +210,12 @@ const stmts = {
     SELECT s.id, s.user_id AS userId, u.username, s.ciphertext, s.iv, s.type,
            s.created_at AS createdAt, s.expires_at AS expiresAt
     FROM stories s JOIN users u ON u.id = s.user_id
-    WHERE s.expires_at > ? ORDER BY s.created_at DESC
+    WHERE s.expires_at > ?
+      AND (s.user_id = ? OR s.user_id IN (
+            SELECT b.user_id FROM conversation_members a
+            JOIN conversation_members b ON a.conversation_id = b.conversation_id
+            WHERE a.user_id = ?))
+    ORDER BY s.created_at DESC
   `),
   upsertKeyBackup: db.prepare(`
     INSERT INTO key_backups (user_id, ciphertext, iv, salt, iterations, created_at)
@@ -225,6 +236,7 @@ const stmts = {
   `),
   deleteDeviceToken: db.prepare(`DELETE FROM device_tokens WHERE token = ?`),
   userTokens: db.prepare(`SELECT token FROM device_tokens WHERE user_id = ?`),
+  bumpTokenVersion: db.prepare(`UPDATE users SET token_version = token_version + 1 WHERE id = ?`),
 };
 
 // ===== واجهات عامة =====
@@ -241,7 +253,8 @@ function saveMessage({ conversationId, userId, type, ciphertext, iv, ephemeralTt
 }
 
 function getHistory(conversationId, limit = 100) {
-  return stmts.history.all(conversationId, limit).reverse();
+  // إصلاح H-03: الرسالة الزوالية المنتهية لا تُعاد أبدًا — حتى لو أعيد تشغيل الخادم
+  return stmts.history.all(conversationId, Date.now(), limit).reverse();
 }
 
 function stats() {

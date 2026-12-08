@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+# اختبار دخاني للتحقق من إصلاحات المراجعة — يعمل على خادم محجوز
+set -e
+BASE="http://127.0.0.1:3199"
+PK_A="BABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABABA"
+PK_B="CFCFCFCFCFCFCFCFCFCFCFCFCFCFCFCFCFCFCFCFCFCFCFCFCFCFCFCFCFCFCFCFCFCFCFCFCFCFCFCFCF"
+PK_C="D1D1D1D1D1D1D1D1D1D1D1D1D1D1D1D1D1D1D1D1D1D1D1D1D1D1D1D1D1D1D1D1D1D1D1D1D1D1D1D1D1"
+
+echo "--- 1) تسجيل ثلاثة مستخدمين"
+TA=$(curl -s -X POST $BASE/api/auth/register -H 'Content-Type: application/json' \
+  -d "{\"username\":\"user_a\",\"password\":\"secret123\",\"publicKey\":\"$PK_A\",\"locale\":\"ar\"}" | python3 -c "import json,sys; d=json.load(sys.stdin); print(d['token'])")
+TB=$(curl -s -X POST $BASE/api/auth/register -H 'Content-Type: application/json' \
+  -d "{\"username\":\"user_b\",\"password\":\"secret123\",\"publicKey\":\"$PK_B\"}" | python3 -c "import json,sys; d=json.load(sys.stdin); print(d['token'])")
+TC=$(curl -s -X POST $BASE/api/auth/register -H 'Content-Type: application/json' \
+  -d "{\"username\":\"user_c\",\"password\":\"secret123\",\"publicKey\":\"$PK_C\"}" | python3 -c "import json,sys; d=json.load(sys.stdin); print(d['token'])")
+echo "tokens: ${TA:0:12}... ${TB:0:12}... ${TC:0:12}..."
+
+echo "--- 2) محتوى الرمز يحمل tv"
+python3 - "$TA" <<'EOF'
+import json, base64, sys
+t = sys.argv[1]
+p = json.loads(base64.urlsafe_b64decode(t.split('.')[1] + '=='))
+assert 'tv' in p and p['tv'] == 0, p
+print("tv claim present:", p['tv'])
+EOF
+
+echo "--- 3) قصص: A ينشر، C (بلا محادثة مشتركة) لا يراها، B (بعد إنشاء محادثة) يراها"
+CID=$(curl -s -X POST $BASE/api/conversations -H "Authorization: Bearer $TA" -H 'Content-Type: application/json' \
+  -d '{"type":"dm","members":["user_b"]}' | python3 -c "import json,sys; print(json.load(sys.stdin)['id'])")
+echo "conv id: $CID"
+curl -s -X POST $BASE/api/stories -H "Authorization: Bearer $TA" -H 'Content-Type: application/json' \
+  -d '{"ciphertext":"AAAA","iv":"BBBB","type":"text"}' > /dev/null
+SEEN_C=$(curl -s $BASE/api/stories -H "Authorization: Bearer $TC" | python3 -c "import json,sys; print(len(json.load(sys.stdin)['stories']))")
+SEEN_B=$(curl -s $BASE/api/stories -H "Authorization: Bearer $TB" | python3 -c "import json,sys; print(len(json.load(sys.stdin)['stories']))")
+echo "stories seen by C (no shared conv) = $SEEN_C ; by B (shared conv) = $SEEN_B"
+[ "$SEEN_C" = "0" ] && [ "$SEEN_B" = "1" ] && echo "PASS H-04" || echo "FAIL H-04"
+
+echo "--- 4) رسالة زوالية منتهية تُخفى من السجل"
+node -e "
+const { DatabaseSync } = require('node:sqlite');
+const db = new DatabaseSync('/tmp/yijtest/yijeeb.db');
+db.prepare('INSERT INTO messages (conversation_id, sender_id, type, ciphertext, iv, ephemeral_ttl, time) VALUES (?,1,?,?,?,2, ?)').run($CID, 'x', 'iv', 12345, Date.now() - 60000);
+console.log('inserted expired ephemeral msg');
+"
+N=$(curl -s $BASE/api/conversations/$CID/messages -H "Authorization: Bearer $TA" | python3 -c "import json,sys; print(len(json.load(sys.stdin)['messages']))")
+[ "$N" = "0" ] && echo "PASS H-03 (expired ephemeral hidden)" || echo "FAIL H-03 ($N messages)"
+
+echo "--- 5) تغيير كلمة المرور يبطل الجلسة القديمة"
+curl -s -X POST $BASE/api/auth/change-password -H "Authorization: Bearer $TA" -H 'Content-Type: application/json' \
+  -d '{"oldPassword":"secret123","newPassword":"newsecret456"}' > /dev/null
+OLD=$(curl -s -o /dev/null -w "%{http_code}" $BASE/api/auth/me -H "Authorization: Bearer $TA")
+NEW_T=$(curl -s -X POST $BASE/api/auth/login -H 'Content-Type: application/json' \
+  -d '{"username":"user_a","password":"newsecret456"}' | python3 -c "import json,sys; d=json.load(sys.stdin); print(d['token'])")
+NEW=$(curl -s -o /dev/null -w "%{http_code}" $BASE/api/auth/me -H "Authorization: Bearer $NEW_T")
+echo "old token -> $OLD (expect 401) ; new token -> $NEW (expect 200)"
+[ "$OLD" = "401" ] && [ "$NEW" = "200" ] && echo "PASS H-05" || echo "FAIL H-05"
+
+echo "--- 6) رؤوس CSP وتخزين sw.js"
+HDRS=$(curl -s -I $BASE/ | tr -d '\r')
+echo "$HDRS" | grep -i "content-security-policy" | grep -q "script-src 'self'" && ! echo "$HDRS" | grep -i "content-security-policy" | grep -q "unsafe-inline" && echo "PASS M-04 (no unsafe-inline in scripts)" || echo "CHECK M-04"
+SWCC=$(curl -s -I $BASE/sw.js | tr -d '\r' | grep -i cache-control)
+echo "sw.js cache-control: $SWCC"
+echo "$SWCC" | grep -q "no-cache" && echo "PASS M-03" || echo "FAIL M-03"

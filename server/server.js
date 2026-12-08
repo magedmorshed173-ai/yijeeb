@@ -26,8 +26,10 @@ app.use(express.json({ limit: "64kb" }));
 // إصلاح: لا تخزين عميق للواجهة — إعادة تحقق عبر ETag (304 للملفات دون تغيير).
 // كان maxAge:1h يمنع المستخدمين من الحصول على تحديثات الواجهة فور نشرها.
 app.use(express.static(path.join(__dirname, "..", "app"), { etag: true, lastModified: true, setHeaders(res, p) {
+  // إصلاح M-03: sw.js بلا تخزين إطلاقًا — التخزين ليوم كامل كان يعيق تحديث عامل الخدمة حتى 24 ساعة
+  if (p.endsWith("sw.js")) { res.setHeader("Cache-Control", "no-cache"); return; }
   // ملفات الأيقونات والمانيفست يمكن تخزينها يومًا كاملًا (نادرًا ما تتغير)
-  if (p.includes(`${path.sep}icons${path.sep}`) || p.endsWith("manifest.json") || p.endsWith("sw.js")) {
+  if (p.includes(`${path.sep}icons${path.sep}`) || p.endsWith("manifest.json")) {
     res.setHeader("Cache-Control", "public, max-age=86400");
   }
 } }));
@@ -171,11 +173,13 @@ app.post("/api/conversations/:id/group-key/bulk", authRequired, (req, res) => {
   const now = Date.now();
 
   db.exec("BEGIN");
+  let updated = 0;
   try {
     for (const e of entries) {
       if (!memberIds.has(e.userId)) continue;
       if (typeof e.wrapped_key !== "string" || typeof e.iv !== "string") continue;
       stmts.upsertGroupKey.run(req.params.id, e.userId, req.user.id, e.wrapped_key, e.iv, version, now);
+      updated++;
     }
     stmts.setKeyVersion.run(version, req.params.id);
     db.exec("COMMIT");
@@ -185,7 +189,8 @@ app.post("/api/conversations/:id/group-key/bulk", authRequired, (req, res) => {
   }
 
   io.to("conv:" + req.params.id).emit("group-key:updated", { by: req.user.id, key_version: version });
-  res.json({ ok: true, updated: entries.length, key_version: version });
+  // إصلاح L-11: العدّاد يعرض المحدّث فعلًا لا طول القائمة المرسلة
+  res.json({ ok: true, updated, key_version: version });
 });
 
 app.get("/api/conversations/:id/group-key", authRequired, (req, res) => {
@@ -218,8 +223,9 @@ app.post("/api/stories", authRequired, (req, res) => {
   res.json({ id: info.lastInsertRowid });
 });
 
-app.get("/api/stories", authRequired, (_req, res) => {
-  res.json({ stories: stmts.listStories.all(Date.now()) });
+app.get("/api/stories", authRequired, (req, res) => {
+  // إصلاح H-04: لا قائمة عالمية — القصص تُعرض لصاحبها ولمن يشاركه محادثة فقط
+  res.json({ stories: stmts.listStories.all(Date.now(), req.user.id, req.user.id) });
 });
 
 // ===== Push (Web Push / VAPID) =====
@@ -255,9 +261,14 @@ io.use((socket, next) => {
   if (!p) return next(new Error("unauthorized"));
   const user = stmts.findUserById.get(p.sub);
   if (!user) return next(new Error("unauthorized"));
+  // إصلاح H-05: رمز صادر قبل رفع token_version (مثلًا بعد تغيير كلمة المرور) يُرفض
+  if ((p.tv || 0) !== (user.token_version || 0)) return next(new Error("unauthorized"));
   socket.user = user;
+  // إصلاح M-01: عدّادان منفصلان — عاصفة مرشحات ICE أثناء مكالمة لا تستهلك حد الرسائل
   socket._msgCount = 0;
   socket._msgWindow = Date.now();
+  socket._callCount = 0;
+  socket._callWindow = Date.now();
   next();
 });
 
@@ -271,6 +282,8 @@ function checkSocketRate(socket) {
   }
   return true;
 }
+
+function checkEphemeralOnly() {} // (توثيق: الحد الأقصى للرسائل الزوالية يُفرض على العميل)
 
 const presence = new Map(); // userId -> Set(socketId)
 function broadcastPresence(userId, online) {
@@ -307,9 +320,9 @@ function clearCall(a, b) { activeCalls.delete(a); activeCalls.delete(b); }
 
 function checkCallRate(socket) {
   const now = Date.now();
-  if (now - socket._msgWindow > 10000) { socket._msgWindow = now; socket._msgCount = 0; }
-  socket._msgCount++;
-  return socket._msgCount <= 60; // مكالمات: ICE مرشحون كثيرون — حد أعلى من الرسائل
+  if (now - socket._callWindow > 10000) { socket._callWindow = now; socket._callCount = 0; }
+  socket._callCount++;
+  return socket._callCount <= 60; // مكالمات: ICE مرشحون كثيرون — حد مستقل عن الرسائل
 }
 
 io.on("connection", (socket) => {
@@ -321,8 +334,15 @@ io.on("connection", (socket) => {
   const convs = db.prepare("SELECT conversation_id FROM conversation_members WHERE user_id = ?").all(uid);
   for (const c of convs) socket.join("conv:" + c.conversation_id);
 
+  // إصلاح H-02: لا تسريب حضور عابر للمحادثات — المتصلون المعروضون لكل مستخدم
+  // يُقتصر على من يشاركه محادثة واحدة على الأقل في قاعدة البيانات.
+  const sharedIds = new Set(
+    db.prepare(
+      "SELECT DISTINCT b.user_id AS uid FROM conversation_members a JOIN conversation_members b ON a.conversation_id = b.conversation_id WHERE a.user_id = ?"
+    ).all(uid).map((r) => r.uid)
+  );
   socket.emit("presence:init",
-    [...presence.keys()].filter(id => id !== uid));
+    [...presence.keys()].filter(id => id !== uid && sharedIds.has(id)));
 
   socket.on("join", ({ conversationId }) => {
     if (stmts.isMember.get(conversationId, uid)) socket.join("conv:" + conversationId);
@@ -480,3 +500,13 @@ server.listen(PORT, () => {
   console.log(`Yijeeb chat on http://localhost:${PORT}`);
   console.log(`DB: ${dbPath}`);
 });
+
+// إصلاح H-03/M-08: مسح دوري — رسائل زوالية منتهية وقصص منتهية تُحذف من القاعدة
+// حتى بعد إعادة التشغيل (المؤقت في الذاكرة وحده يفقد المهام عند restart فتنجو الزوالية)
+const SWEEP_MS = 10 * 60 * 1000;
+setInterval(() => {
+  try {
+    db.prepare("DELETE FROM messages WHERE ephemeral_ttl > 0 AND time + ephemeral_ttl * 1000 <= ?").run(Date.now());
+    db.prepare("DELETE FROM stories WHERE expires_at <= ?").run(Date.now());
+  } catch (e) { console.error("[sweep]", e.message); }
+}, SWEEP_MS).unref();
