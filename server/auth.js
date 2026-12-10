@@ -8,9 +8,13 @@ const router = express.Router();
 const JWT_SECRET = process.env.JWT_SECRET || "dev-only-insecure-change-me";
 const JWT_EXPIRES = "30d";
 
-if (!process.env.JWT_SECRET && process.env.NODE_ENV === "production") {
-  console.error("FATAL: JWT_SECRET must be set in production");
-  process.exit(1);
+if (!process.env.JWT_SECRET) {
+  if (process.env.NODE_ENV === "production") {
+    console.error("FATAL: JWT_SECRET must be set in production");
+    process.exit(1);
+  }
+  // إصلاح N-05 (مراجعة v2.0): تحذير صارخ دائمًا عند سر التطوير الثابت — هذا الوضع للاختبار المحلي فقط
+  console.error("⚠ تحذير أمني: JWT_SECRET غير مضبوط — يعمل الخادم بسر تطوير ثابت معروف. ممنوع في أي نشر عام!");
 }
 
 const USERNAME_RE = /^[a-zA-Z0-9_]{3,24}$/;
@@ -82,11 +86,18 @@ router.get("/users/:username", authRequired, (req, res) => {
   res.json({ user: { id: u.id, username: u.username, public_key: u.public_key } });
 });
 
-router.post("/update-public-key", authRequired, (req, res) => {
-  const { publicKey } = req.body || {};
+router.post("/update-public-key", authRequired, async (req, res) => {
+  const { publicKey, oldPassword } = req.body || {};
   if (typeof publicKey !== "string" || publicKey.length < 80) return res.status(400).json({ error: "invalid" });
+  // إصلاح N-04 (مراجعة v2.0): تبديل هوية E2EE قرار حسّاس — يتطلب تأكيد كلمة المرور
+  // ورفع token_version (يُبطِل كل الجلسات الأخرى فورًا) لمنع الانحراف الصامت برمز مسروق
+  if (typeof oldPassword !== "string" || !oldPassword) return res.status(400).json({ error: "password confirmation required" });
+  const row = stmts.findUserByUsername.get(req.user.username);
+  const ok = await bcrypt.compare(oldPassword, row.password_hash);
+  if (!ok) return res.status(401).json({ error: "wrong password" });
   stmts.updatePublicKey.run(publicKey, req.user.id);
-  res.json({ ok: true });
+  stmts.bumpTokenVersion.run(req.user.id);
+  res.json({ ok: true, relogin: true });
 });
 
 router.post("/change-password", authRequired, async (req, res) => {

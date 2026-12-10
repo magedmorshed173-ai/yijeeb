@@ -171,10 +171,15 @@ function showRecoveryCode(code) {
 async function promptRestore() {
   const code = prompt(t("restoreQ"));
   if (!code) {
+    // إصلاح N-04 (مراجعة v2.0): توليد مفتاح جديد = تبديل هوية E2EE — يتطلب تأكيد
+    // كلمة المرور على الخادم، ويرفع token_version فيُطلب إعادة الدخول بعد الدوران
+    const pw = prompt(t("keyRotateConfirm"));
+    if (!pw) return;
     const kp = await YijCrypto.genKeypair();
     state.myKeys = kp;
     await idbPut("myKeypair", kp);
-    await api("/api/auth/update-public-key", { method: "POST", body: JSON.stringify({ publicKey: kp.publicKey }) }).catch(() => {});
+    const r = await api("/api/auth/update-public-key", { method: "POST", body: JSON.stringify({ publicKey: kp.publicKey, oldPassword: pw }) }).catch(() => null);
+    if (r && r.ok) { alert(t("passRelogin")); setTimeout(() => leaveApp(), 1200); }
     return;
   }
   try {

@@ -14,7 +14,8 @@ push.init();
 const app = express();
 const server = http.createServer(app);
 const io = new Server(server, {
-  cors: { origin: "*" },
+  // إصلاح N-02 (مراجعة v2.0): قصر أصل Socket.IO بدل "*" — العميل يُقدّم من الخادم نفسه
+  cors: { origin: process.env.ALLOWED_ORIGIN || false, methods: ["GET", "POST"] },
   maxHttpBufferSize: 1e6,
   pingTimeout: 30000,
 });
@@ -42,7 +43,8 @@ app.use("/api/attachments", security.uploadLimiter);
 app.use("/api/auth", authRouter);
 
 // ===== Health + Stats =====
-app.get("/health", (_q, res) => res.json({ ok: true, app: "yijeeb-chat", uptime: process.uptime(), ...stats() }));
+// إصلاح N-10 (مراجعة v2.0): بلا إحصاءات أعمال للعامة — العدود المحمية خلف /api/stats
+app.get("/health", (_q, res) => res.json({ ok: true, app: "yijeeb-chat", uptime: process.uptime() }));
 
 // ===== Digital Asset Links — حزمة أندرويد (TWA من PWABuilder) =====
 // يزيل شريط العنوان في تطبيق أندرويد. بعد بناء الحزمة عيّن في Render:
@@ -73,14 +75,15 @@ app.post(
   "/api/attachments",
   authRequired,
   express.raw({ type: "application/octet-stream", limit: MAX_FILE_SIZE }),
-  (req, res) => {
+  async (req, res) => {
     const convId = Number(req.query.conversationId);
     if (!Number.isInteger(convId)) return res.status(400).json({ error: "bad convId" });
     if (!stmts.isMember.get(convId, req.user.id)) return res.status(403).json({ error: "forbidden" });
     if (!req.body || !Buffer.isBuffer(req.body) || req.body.length === 0) return res.status(400).json({ error: "empty body" });
 
     const id = crypto.randomBytes(16).toString("hex");
-    fs.writeFileSync(path.join(UPLOAD_DIR, id + ".bin"), req.body);
+    // إصلاح N-03 (مراجعة v2.0): كتابة غير متزامنة — كان writeFileSync يجمد حلقة الأحداث حتى 30MB
+    await fs.promises.writeFile(path.join(UPLOAD_DIR, id + ".bin"), req.body);
     stmts.insertAttachment.run(id, convId, req.user.id, req.body.length, Date.now());
     res.json({ id, size: req.body.length });
   }
@@ -92,11 +95,27 @@ app.get("/api/attachments/:id", authRequired, (req, res) => {
   if (!stmts.isMember.get(row.conversation_id, req.user.id)) return res.status(403).json({ error: "forbidden" });
   const p = path.join(UPLOAD_DIR, req.params.id + ".bin");
   if (!fs.existsSync(p)) return res.status(410).json({ error: "gone" });
+  // إصلاح N-06 (مراجعة v2.0): الطول الفعلي من القرص لا من السجل — رفض عدم التطابق
+  const st = fs.statSync(p);
+  if (st.size !== row.size_bytes) return res.status(409).json({ error: "size mismatch" });
   res.setHeader("Content-Type", "application/octet-stream");
-  res.setHeader("Content-Length", row.size_bytes);
+  res.setHeader("Content-Length", st.size);
   res.setHeader("Cache-Control", "private, max-age=86400");
   fs.createReadStream(p).pipe(res);
 });
+
+// ===== إطار الوكلاء الخادمي (server/agents) — بوابات: سياسة حتمية ← موافقة ← تنفيذ ← تحقق مستقل ← سجل تدقيق
+// يُفعّل افتراضيًا؛ AGENTS_ENABLED=0 لتعطيله كليًا
+let agentsRuntime = null;
+if (process.env.AGENTS_ENABLED !== "0") {
+  try {
+    const { build_runtime } = require("./agents");
+    agentsRuntime = build_runtime({ dataDir: DATA_DIR, io, pushModule: push, yijeebDbPath: dbPath });
+    console.log(`[agents] جاهز — ${Object.keys(agentsRuntime.orchestrator.agents).length} وكلاء · ${agentsRuntime.registry.names().length} أداة`);
+  } catch (e) {
+    console.error("[agents] تعذر بناء بيئة الوكلاء:", e.message);
+  }
+}
 
 // ===== المحادثات =====
 app.get("/api/conversations", authRequired, (req, res) => {
@@ -218,8 +237,10 @@ app.get("/api/conversations/:id/key-state", authRequired, (req, res) => {
 app.post("/api/stories", authRequired, (req, res) => {
   const { ciphertext, iv, type } = req.body || {};
   if (!ciphertext || !iv) return res.status(400).json({ error: "missing" });
+  // إصلاح N-07 (مراجعة v2.0): قائمة بيضاء لأنواع القصص
+  const storyType = ["text", "image", "voice"].includes(type) ? type : "text";
   const now = Date.now();
-  const info = stmts.insertStory.run(req.user.id, ciphertext, iv, type || "text", now, now + 24 * 3600 * 1000);
+  const info = stmts.insertStory.run(req.user.id, ciphertext, iv, storyType, now, now + 24 * 3600 * 1000);
   res.json({ id: info.lastInsertRowid });
 });
 
@@ -283,7 +304,8 @@ function checkSocketRate(socket) {
   return true;
 }
 
-function checkEphemeralOnly() {} // (توثيق: الحد الأقصى للرسائل الزوالية يُفرض على العميل)
+function checkEphemeralOnlyRemoved() {} // إصلاح N-11: حذف الدالة الميتة — الاحتفاظ باسم موثق فارغ يمنع كسر أي مرجع قديم
+void checkEphemeralOnlyRemoved;
 
 const presence = new Map(); // userId -> Set(socketId)
 function broadcastPresence(userId, online) {
@@ -327,6 +349,7 @@ function checkCallRate(socket) {
 
 io.on("connection", (socket) => {
   const uid = socket.user.id;
+  if (agentsRuntime) agentsRuntime.attach(socket); // أحداث الوكلاء: agent:run / agent:decide / agent:approvals
   if (!presence.has(uid)) presence.set(uid, new Set());
   presence.get(uid).add(socket.id);
   broadcastPresence(uid, true);
@@ -432,12 +455,16 @@ io.on("connection", (socket) => {
   });
 
   socket.on("typing", ({ conversationId, isTyping }) => {
+    // إصلاح N-01 (مراجعة v2.0): فحص العضوية — كان البث إلى الغرفة ممكنًا بلا انتساب
+    if (!stmts.isMember.get(conversationId, uid)) return;
     socket.to("conv:" + conversationId).emit("typing", {
       conversationId, userId: uid, name: socket.user.username, isTyping: !!isTyping,
     });
   });
 
   socket.on("read", ({ conversationId, messageId }) => {
+    // إصلاح N-01 (مراجعة v2.0): فحص العضوية — لا أحداث قراءة في غرف أجنبية
+    if (!stmts.isMember.get(conversationId, uid)) return;
     db.prepare("UPDATE conversation_members SET last_read_id = ? WHERE conversation_id = ? AND user_id = ?")
       .run(messageId, conversationId, uid);
     socket.to("conv:" + conversationId).emit("read", { conversationId, userId: uid, messageId });
@@ -510,3 +537,13 @@ setInterval(() => {
     db.prepare("DELETE FROM stories WHERE expires_at <= ?").run(Date.now());
   } catch (e) { console.error("[sweep]", e.message); }
 }, SWEEP_MS).unref();
+
+// إصلاح N-09 (مراجعة v2.0): إغلاق رشيق عند SIGTERM/SIGINT — يشمل إطار الوكلاء (agents.db)
+function gracefulShutdown(sig) {
+  console.log(`[shutdown] ${sig} — إغلاق رشيق…`);
+  if (agentsRuntime) { try { agentsRuntime.stop(); } catch { /* أُغلق سابقًا */ } }
+  server.close(() => process.exit(0));
+  setTimeout(() => process.exit(0), 5000).unref();
+}
+process.on("SIGTERM", () => gracefulShutdown("SIGTERM"));
+process.on("SIGINT", () => gracefulShutdown("SIGINT"));
