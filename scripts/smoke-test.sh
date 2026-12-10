@@ -36,12 +36,13 @@ echo "stories seen by C (no shared conv) = $SEEN_C ; by B (shared conv) = $SEEN_
 [ "$SEEN_C" = "0" ] && [ "$SEEN_B" = "1" ] && echo "PASS H-04" || echo "FAIL H-04"
 
 echo "--- 4) رسالة زوالية منتهية تُخفى من السجل"
+DB_PATH="${DATA_DIR:-/tmp/yijtest}/yijeeb.db"
 node -e "
 const { DatabaseSync } = require('node:sqlite');
-const db = new DatabaseSync('/tmp/yijtest/yijeeb.db');
+const db = new DatabaseSync(process.argv[1]);
 db.prepare('INSERT INTO messages (conversation_id, sender_id, type, ciphertext, iv, ephemeral_ttl, time) VALUES (?,1,?,?,?,2, ?)').run($CID, 'x', 'iv', 12345, Date.now() - 60000);
 console.log('inserted expired ephemeral msg');
-"
+" "$DB_PATH"
 N=$(curl -s $BASE/api/conversations/$CID/messages -H "Authorization: Bearer $TA" | python3 -c "import json,sys; print(len(json.load(sys.stdin)['messages']))")
 [ "$N" = "0" ] && echo "PASS H-03 (expired ephemeral hidden)" || echo "FAIL H-03 ($N messages)"
 
@@ -57,7 +58,9 @@ echo "old token -> $OLD (expect 401) ; new token -> $NEW (expect 200)"
 
 echo "--- 6) رؤوس CSP وتخزين sw.js"
 HDRS=$(curl -s -I $BASE/ | tr -d '\r')
-echo "$HDRS" | grep -i "content-security-policy" | grep -q "script-src 'self'" && ! echo "$HDRS" | grep -i "content-security-policy" | grep -q "unsafe-inline" && echo "PASS M-04 (no unsafe-inline in scripts)" || echo "CHECK M-04"
+SCRIPT_SRC=$(echo "$HDRS" | grep -i "content-security-policy" | grep -o "script-src '[^']*'" | head -1)
+echo "script-src directive: $SCRIPT_SRC"
+echo "$SCRIPT_SRC" | grep -q "'self'" && ! echo "$SCRIPT_SRC" | grep -q "unsafe-inline" && echo "PASS M-04 (no unsafe-inline in scripts)" || echo "FAIL M-04"
 SWCC=$(curl -s -I $BASE/sw.js | tr -d '\r' | grep -i cache-control)
 echo "sw.js cache-control: $SWCC"
 echo "$SWCC" | grep -q "no-cache" && echo "PASS M-03" || echo "FAIL M-03"
