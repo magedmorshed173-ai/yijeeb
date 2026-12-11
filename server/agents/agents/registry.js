@@ -1,5 +1,5 @@
 "use strict";
-/* سجل فئات الوكلاء الـ19 — تجميع واحد تستخدمه بيئة التشغيل. */
+/* سجل فئات الوكلاء الـ21 — تجميع واحد تستخدمه بيئة التشغيل. */
 const { ResearchAgent } = require("./research");
 const { SearchAgent } = require("./search");
 const { TranslationAgent } = require("./translation");
@@ -19,12 +19,14 @@ const { AnalyticsAgent } = require("./analytics");
 const { DashboardAgent } = require("./dashboard");
 const { ExportAgent } = require("./export");
 const { ImportAgent } = require("./import_agent");
+const { TaskAgent } = require("./task");
+const { PlanningAgent } = require("./planning");
 
 const AGENT_CLASSES = [
   ResearchAgent, SearchAgent, TranslationAgent, MemoryAgent, ReminderAgent,
   DocumentAgent, ReportAgent, NotificationAgent, CommunicationAgent, ArchiveAgent,
   PolicyAgent, VerifierAgent, AuditAgent, IntegrationAgent, DataAgent,
-  AnalyticsAgent, DashboardAgent, ExportAgent, ImportAgent,
+  AnalyticsAgent, DashboardAgent, ExportAgent, ImportAgent, TaskAgent, PlanningAgent,
 ];
 
 function buildAgents() {

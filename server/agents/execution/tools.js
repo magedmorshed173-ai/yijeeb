@@ -752,6 +752,89 @@ class MemoryManageTool extends Tool {
   }
 }
 
+/* --- 21) المهام: إنشاء (موافقة إلزامية من العقد) --- */
+class TaskCreateTool extends Tool {
+  contract = ToolContract({
+    name: "task.create", description: "إنشاء مهمة جديدة بعنوان ومسؤول وموعد — موافقة إلزامية قبل الإنشاء",
+    permission: "task.manage", requires_approval: true,
+    input_schema: { title: "string", description: "string?", assignee: "string?", due_date: "string?" },
+    result_display: ["task_id", "title"],
+  });
+  execute(args, actorId) {
+    const title = String(args.title || "").trim().slice(0, 200);
+    if (!title) return ToolResult({ success: false, error: "عنوان المهمة فارغ" });
+    const rec = {
+      id: newId("task"), owner_id: String(actorId), title,
+      description: String(args.description || "").slice(0, 2000),
+      assignee: String(args.assignee || "").slice(0, 80),
+      due_date: String(args.due_date || "").slice(0, 60),
+      created_at: utcnow(),
+    };
+    this.ctx.store.insertTask(rec);
+    return ToolResult({ success: true, data: { task_id: rec.id, title: rec.title, status: "open", assignee: rec.assignee, due_date: rec.due_date } });
+  }
+  probe(action, actorId, result) {
+    if (!result.success) return [];
+    const row = this.ctx.store.getTask(result.data.task_id, String(actorId));
+    const ok = row && row.title === result.data.title && row.status === "open";
+    return [EvidenceArtifact("readback", ok ? "إعادة قراءة من المخزن: المهمة مفتوحة بنفس العنوان والمالك" : "إعادة القراءة لم تجد المهمة كما نُشئت", { found: !!ok })];
+  }
+}
+
+/* --- 22) المهام: تحديث الحالة (موافقة إلزامية من العقد) --- */
+class TaskUpdateTool extends Tool {
+  contract = ToolContract({
+    name: "task.update", description: "تحديث حالة مهمة (open/done/cancelled) — موافقة إلزامية قبل التعديل",
+    permission: "task.manage", requires_approval: true,
+    input_schema: { task_id: "string", status: "string" }, result_display: ["task_id", "status"],
+  });
+  execute(args, actorId) {
+    const taskId = String(args.task_id || "");
+    const status = String(args.status || "");
+    if (!taskId) return ToolResult({ success: false, error: "معرف المهمة مطلوب" });
+    if (!["open", "done", "cancelled"].includes(status)) {
+      return ToolResult({ success: false, error: "حالة غير صالحة — المسموح: open/done/cancelled" });
+    }
+    const before = this.ctx.store.getTask(taskId, String(actorId));
+    if (!before) return ToolResult({ success: false, error: "مهمة غير موجودة أو ليست ملكك" });
+    const ok = this.ctx.store.updateTaskStatus(taskId, String(actorId), status);
+    if (!ok) return ToolResult({ success: false, error: "فشل تحديث المهمة" });
+    const row = this.ctx.store.getTask(taskId, String(actorId));
+    return ToolResult({ success: true, data: { task_id: taskId, status: row.status, title: row.title, previous_status: before.status } });
+  }
+  probe(action, actorId, result) {
+    if (!result.success) return [];
+    const row = this.ctx.store.getTask(String(action.args.task_id || ""), String(actorId));
+    const ok = row && row.status === result.data.status;
+    return [EvidenceArtifact("readback", ok ? "إعادة قراءة: حالة المهمة مطابقة بعد التحديث" : "إعادة القراءة لا تطابق الحالة المطلوبة", { found: !!ok })];
+  }
+}
+
+/* --- 23) المهام: العرض (قراءة فقط — معزولة بالمالك) --- */
+class TaskListTool extends Tool {
+  contract = ToolContract({
+    name: "task.list", description: "عرض مهام المستخدم (اختياريًا بحالة محددة) — قراءة فقط معزولة بالمالك",
+    permission: "task.manage", requires_approval: false,
+    input_schema: { status: "string?" }, result_display: ["tasks"],
+  });
+  execute(args, actorId) {
+    const status = ["open", "done", "cancelled"].includes(String(args.status || "")) ? String(args.status) : null;
+    const rows = this.ctx.store.listTasks(String(actorId), status, 100);
+    return ToolResult({
+      success: true,
+      data: {
+        op: status || "all",
+        tasks: rows.map((r) => ({ id: r.id, title: r.title, status: r.status, assignee: r.assignee, due_date: r.due_date, created_at: r.created_at })),
+      },
+    });
+  }
+  probe(_a, _u, result) {
+    if (!result.success) return [];
+    const open = result.data.tasks.filter((t) => t.status === "open").length;
+    return [EvidenceArtifact("snapshot", "لقطة مهام: " + result.data.tasks.length + " مهمة — " + open + " مفتوحة", { row_count: result.data.tasks.length })];
+  }
+}
+
 /* ============================== السجل ============================== */
 class ToolRegistry {
   constructor(ctx) {
@@ -763,7 +846,7 @@ class ToolRegistry {
       new DataQueryTool(ctx), new DashboardSnapshotTool(ctx), new ExportDataTool(ctx),
       new ImportDataTool(ctx), new ArchiveManageTool(ctx), new IntegrationHealthTool(ctx),
       new AuditQueryTool(ctx), new VerifyHistoryTool(ctx), new PolicyExplainTool(ctx),
-      new MemoryManageTool(ctx),
+      new MemoryManageTool(ctx), new TaskCreateTool(ctx), new TaskUpdateTool(ctx), new TaskListTool(ctx),
     ];
     this._byName = new Map(tools.map((t) => [t.contract.name, t]));
   }

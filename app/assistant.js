@@ -661,6 +661,11 @@
       const v = $("asst-input").value.trim();
       if (!v) return;
       $("asst-input").value = "";
+      // وضع وكلاء الخادم: يفوَّض الإدخال لوحدة الوكلاء (agents.js) بدل المساعد المحلي
+      if (window.YijAgents && window.YijAgents.mode() === "server") {
+        window.YijAgents.submit(v);
+        return;
+      }
       handle(v);
     });
     // شرائح سريعة

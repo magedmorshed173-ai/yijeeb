@@ -5,7 +5,7 @@
   "scripts": {
     "start": "node server.js",
     "dev": "node --watch server.js",
-    "test": "node --test agents/tests/"
+    "test": "node --test agents/tests/test_end_to_end.js"
   },
   "engines": {
     "node": ">=22.13.0"

@@ -211,4 +211,17 @@ header{display:flex;align-items:center;padding:10px 14px;background:var(--panel-
 .asst-approval-row button{flex:1;padding:10px;border-radius:10px;font-weight:800;font-size:13px;cursor:pointer;border:0}
 .asst-approval-row .primary{background:var(--teal);color:var(--mine-txt)}
 .asst-approval-row .ghost{background:transparent;border:1px solid var(--line);color:var(--muted)}
+/* ===== وكلاء الخادم (تبويب الوكلاء في لوحة المساعد) ===== */
+.asst-tabs{display:flex;gap:6px;padding:8px 12px;border-bottom:1px solid var(--line);flex-shrink:0}
+.asst-tab{flex:1;padding:7px 10px;border-radius:999px;border:1px solid var(--line);background:var(--panel-2);color:var(--muted);font-weight:800;font-size:12px;cursor:pointer;font-family:inherit;transition:color .15s,border-color .15s}
+.asst-tab:hover{border-color:var(--teal);color:var(--mint)}
+.asst-tab.active{background:var(--teal);color:var(--mine-txt);border-color:var(--teal)}
+.agt-chip{white-space:nowrap;background:var(--panel-2);border:1px solid var(--line);color:var(--muted);border-radius:999px;
+  padding:7px 13px;font-size:12px;font-weight:800;cursor:pointer;flex-shrink:0;font-family:inherit}
+.agt-chip:hover{border-color:var(--teal);color:var(--mint)}
+.asst-approval .agt-expiry{font-size:10.5px;color:var(--muted);margin-top:6px;font-weight:700}
+.asst-approval .asst-args{background:var(--bg);border:1px dashed var(--line);border-radius:10px;padding:9px 11px;color:var(--txt);font-size:12.5px;white-space:pre-wrap;margin-top:8px;direction:ltr;text-align:left}
+[dir="ltr"] .asst-approval .asst-args{direction:rtl;text-align:right}
+.asst-exec{align-self:stretch;background:var(--panel-2);border:1px solid var(--line);border-inline-start:3px solid var(--teal);border-radius:12px;padding:10px 12px;font-size:12.5px;white-space:pre-wrap;color:var(--muted)}
+.asst-exec.bad{border-inline-start-color:#e0b352}
 @media (max-width:600px){ .asst-panel{inset-inline:10px;width:auto} }

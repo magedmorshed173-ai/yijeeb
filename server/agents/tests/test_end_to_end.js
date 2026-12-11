@@ -62,9 +62,9 @@ const A = (uid, msg) => orchestrator.handle(AssistantRequest({ user_id: uid, mes
 test.after(() => { rt.stop(); try { fs.rmSync(TMP, { recursive: true, force: true }); } catch { /* ويندوز */ } });
 
 /* ============ 1) البنية والتوجيه ============ */
-test("البنية: 19 وكيلًا و20 أداة وحدث إقلاع في السجل", () => {
-  assert.equal(Object.keys(orchestrator.agents).length, 19);
-  assert.equal(registry.names().length, 20);
+test("البنية: 21 وكيلًا و23 أداة وحدث إقلاع في السجل", () => {
+  assert.equal(Object.keys(orchestrator.agents).length, 21);
+  assert.equal(registry.names().length, 23);
   assert.ok(ledger.tail(1)[0].kind === "system.boot");
 });
 
@@ -77,6 +77,13 @@ test("التوجيه الحتمي بالأولويات", () => {
   assert.deepEqual(router.route("استورد بياناتي"), ["import_agent", "data"]);
   assert.deepEqual(router.route("صدّر الذاكرة"), ["export", "data", "report"]);
   assert.deepEqual(router.route("لوحة المعلومات"), ["dashboard", "data"]);
+  assert.deepEqual(router.route("أنشئ مهمة: مراجعة التصميم"), ["task"]);
+  assert.deepEqual(router.route("مهامي"), ["task"]);
+  assert.deepEqual(router.route("خطط لإطلاق المنتج"), ["planning"]);
+  // حواجز عدم الابتلاع: التذكير/التصدير/المستند أولوية على المهام/التخطيط
+  assert.deepEqual(router.route("ذكّرني بمهمة الاجتماع"), ["reminder", "notification"]);
+  assert.deepEqual(router.route("صدّر المهام"), ["export", "data", "report"]);
+  assert.deepEqual(router.route("أنشئ مستند خطة العمل: نص"), ["document", "research"]);
   assert.deepEqual(router.route("مرحبا"), []); // إرشاد
 });
 
@@ -400,4 +407,73 @@ test("استثناء الأداة → فشل رشيق منظّم لا يُسقط
   // الفشل الرشيق (نجاح=false من الأداة) = failed وفق عقود wakil؛ والرفض rejected حصرًا لبوابات السياسات/الموافقة
   assert.equal(rec.status, "failed");
   assert.ok(rec.tool_result.error.includes("وقت التذكير غير صالح"));
+});
+
+/* ============ 19) المهام والتخطيط ============ */
+test("task.create: بوابة العقد تفرض الموافقة حتى لو أسقطها الوكيل", () => {
+  const r = A(11, "أنشئ مهمة: مراجعة تصميم صفحة الهبوط — المسؤول: سارة — الموعد: الخميس");
+  assert.equal(r.agent, "task");
+  assert.equal(r.pending_approvals.length, 1);
+  const appr = r.pending_approvals[0];
+  assert.equal(appr.action.tool, "task.create");
+  assert.equal(appr.action.args.title, "مراجعة تصميم صفحة الهبوط");
+  assert.equal(appr.action.args.assignee, "سارة");
+  // تنفيذ مباشر بلا موافقة → رفض حتمي (الوكيل لا يستطيع تجاوز العقد)
+  const rec = engine.execute({ tool: "task.create", args: { title: "تجاوز" } }, "11");
+  assert.equal(rec.status, "rejected");
+  assert.ok(rec.tool_result.error.includes("موافقة"));
+});
+
+test("task: موافقة → تنفيذ → تحقق مستقل بقراءة عكسية → مهمة مفتوحة في المخزن", () => {
+  const r = A(11, "أنشئ مهمة: اختبار التدفق الكامل");
+  const appr = r.pending_approvals[0];
+  assert.ok(engine.decideApproval({ approval_id: appr.approval_id, decision: "approved", decided_by: "22" }).ok === false); // صاحب الطلب فقط
+  const d = engine.decideApproval({ approval_id: appr.approval_id, decision: "approved", decided_by: "11" });
+  assert.equal(d.ok, true);
+  const rec = orchestrator.executeApproved(appr.approval_id, "11");
+  assert.equal(rec.status, "verified");
+  const taskId = rec.tool_result.data.task_id;
+  const row = store.getTask(taskId, "11");
+  assert.ok(row && row.title === "اختبار التدفق الكامل" && row.status === "open");
+  taskIdForTitleTest = taskId;
+});
+let taskIdForTitleTest = "";
+
+test("task.list: عرض معزول بالمالك — مستخدم آخر لا يرى شيئًا", () => {
+  const r = A(11, "مهامي");
+  assert.equal(r.agent, "task");
+  assert.equal(r.executions.length, 1);
+  assert.equal(r.executions[0].status, "verified");
+  assert.ok(r.executions[0].tool_result.data.tasks.length >= 1); // الأولى معلقة الموافقة عمدًا (إثبات البوابة)
+  const r22 = A(22, "مهامي");
+  assert.equal(r22.executions[0].tool_result.data.tasks.length, 0);
+});
+
+test("task.update: تحديث بالمطابقة العنوانية + موافقة + قراءة عكسية", () => {
+  const r = A(11, "أنجز المهمة: اختبار التدفق الكامل");
+  assert.equal(r.pending_approvals.length, 1);
+  assert.equal(r.pending_approvals[0].action.tool, "task.update");
+  assert.equal(r.pending_approvals[0].action.args.task_id, taskIdForTitleTest);
+  const d = engine.decideApproval({ approval_id: r.pending_approvals[0].approval_id, decision: "approved", decided_by: "11" });
+  assert.equal(d.ok, true);
+  const rec = orchestrator.executeApproved(r.pending_approvals[0].approval_id, "11");
+  assert.equal(rec.status, "verified");
+  assert.equal(rec.tool_result.data.status, "done");
+  // تنفيذ بلا موافقة → رفض حتمي من المحرك
+  const noAppr = engine.execute({ tool: "task.update", args: { task_id: taskIdForTitleTest, status: "open" } }, "11");
+  assert.equal(noAppr.status, "rejected");
+  // حالة غير صالحة → فشل رشيق من الأداة نفسها
+  const bad = registry.get("task.update").execute({ task_id: taskIdForTitleTest, status: "deleted" }, "11");
+  assert.equal(bad.success, false);
+  assert.ok(bad.error.includes("حالة غير صالحة"));
+});
+
+test("planning: خطة تقريرية بلا أي إجراء مقترح", () => {
+  const r = A(11, "خطط لإطلاق الإصدار القادم من يجيب");
+  assert.equal(r.agent, "planning");
+  assert.equal(r.proposed_actions.length, 0);
+  assert.equal(r.pending_approvals.length, 0);
+  assert.equal(r.executions.length, 0);
+  assert.ok(r.reply.includes("خطة مقترحة"));
+  assert.ok(r.reply.includes("التهيئة"));
 });

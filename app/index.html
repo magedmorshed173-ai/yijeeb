@@ -9,7 +9,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800;900&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/style.css?v=5" />
+  <link rel="stylesheet" href="/style.css?v=6" />
   <title>يجيب — دردشة</title>
 </head>
 <body>
@@ -176,12 +176,23 @@
     </div>
     <button id="asst-close" class="icon">✕</button>
   </div>
-  <div class="asst-chips">
+  <div class="asst-tabs">
+    <button id="asst-tab-local" class="asst-tab active" data-i18n="asstTabLocal">محلي</button>
+    <button id="asst-tab-server" class="asst-tab" data-i18n="asstTabServer">وكلاء الخادم</button>
+  </div>
+  <div id="asst-chips-local" class="asst-chips">
     <button class="asst-chip" data-q="مساعدة">؟ <span data-i18n="asstChipHelp">مساعدة</span></button>
     <button class="asst-chip" data-q="لخص المحادثة">✎ <span data-i18n="asstChipSum">لخّص</span></button>
     <button class="asst-chip" data-q="إحصائيات المحادثة">▤ <span data-i18n="asstChipStats">إحصائيات</span></button>
     <button class="asst-chip" data-q="تذكيراتي">⏰ <span data-i18n="asstChipRem">تذكيراتي</span></button>
     <button class="asst-chip" data-q="سجل التدقيق">⛓ <span data-i18n="asstChipAudit">التدقيق</span></button>
+  </div>
+  <div id="asst-chips-server" class="asst-chips hidden">
+    <button class="agt-chip" data-q="مهامي">☑ <span data-i18n="agtChipTasks">مهامي</span></button>
+    <button class="agt-chip" data-q="خطط لإطلاق الميزة القادمة">◈ <span data-i18n="agtChipPlan">خطة</span></button>
+    <button class="agt-chip" data-q="إحصائيات">▤ <span data-i18n="agtChipStats">إحصائيات</span></button>
+    <button class="agt-chip" data-q="سجل التدقيق">⛓ <span data-i18n="agtChipAudit">التدقيق</span></button>
+    <button class="agt-chip" data-q="مساعدة">؟ <span data-i18n="agtChipHelp">مساعدة</span></button>
   </div>
   <div id="asst-msgs" class="asst-msgs"></div>
   <p id="asst-typing" class="asst-typing hidden" data-i18n="asstThinking">يفكّر…</p>
@@ -214,9 +225,10 @@
 </section>
 
 <script src="/socket.io/socket.io.js"></script>
-<script src="/i18n.js?v=5"></script>
+<script src="/i18n.js?v=6"></script>
 <script src="/crypto.js?v=5"></script>
 <script src="/app.js?v=5"></script>
-<script src="/assistant.js?v=5"></script>
+<script src="/assistant.js?v=6"></script>
+<script src="/agents.js?v=6"></script>
 </body>
 </html>

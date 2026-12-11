@@ -22,11 +22,11 @@ const AGENTS_CATALOG = [
   { name: "dashboard", kind: "implemented", description: "لحظة حالة الإطار + سلامة السجل" },
   { name: "export", kind: "implemented", description: "تصدير JSON موقّع — موافقة إلزامية من العقد" },
   { name: "import_agent", kind: "implemented", description: "استيراد JSON مع تحقق مخطط — موافقة إلزامية من العقد" },
-  // مخطط للمراحل القادمة (نفس قائمة wakil):
+  { name: "task", kind: "implemented", description: "المهام: إنشاء وتحديث وعرض في agents.db — موافقة إلزامية على أي كتابة" },
+  { name: "planning", kind: "implemented", description: "خطط مرحلية للأهداف (تقريري — التحويل لمهام عبر وكيل المهام)" },
+  // مخطط للمراحل القادمة:
   { name: "conversation", kind: "planned", description: "المحادثة العامة — تغطيها حاليًا بطاقة الإرشاد والمساعد العميلي" },
   { name: "writing", kind: "planned", description: "الكتابة وإعادة الصياغة — تغطيها حاليًا أدوات المساعد العميلي" },
-  { name: "task", kind: "planned", description: "المهام والإسناد — يتطلب جدول مهام في agents.db (M+1)" },
-  { name: "planning", kind: "planned", description: "التخطيط وتقسيم الأهداف — بعد وكيل المهام" },
   { name: "scheduling", kind: "planned", description: "جدولة إجراءات كاملة بوقت مستقبلي — فوق طبقة التذكيرات" },
 ];
 

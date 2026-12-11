@@ -52,6 +52,7 @@ const Permission = Object.freeze({
   EXPORT_DATA: "data.export",
   IMPORT_DATA: "data.import",
   COMM_DRAFT: "comm.draft",
+  TASK_MANAGE: "task.manage",
   AUDIT_READ: "audit.read",
   POLICY_EXPLAIN: "policy.explain",
   VERIFY_EXEC: "verify.execute",

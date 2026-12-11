@@ -66,6 +66,12 @@ CREATE TABLE IF NOT EXISTS drafts (
   id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, conversation_id TEXT NOT NULL,
   text TEXT NOT NULL, status TEXT DEFAULT 'pending', created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS tasks (
+  id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, title TEXT NOT NULL,
+  description TEXT DEFAULT '', assignee TEXT DEFAULT '', due_date TEXT DEFAULT '',
+  status TEXT DEFAULT 'open', created_at TEXT NOT NULL, updated_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_task_owner ON tasks(owner_id, status);
 `;
 
 class AgentStore {
@@ -280,6 +286,25 @@ class AgentStore {
   }
   updateDraftStatus(id, ownerId, status) {
     return this.db.prepare("UPDATE drafts SET status = ? WHERE id = ? AND owner_id = ?").run(status, id, ownerId).changes > 0;
+  }
+
+  /* ---------------- المهام ---------------- */
+  insertTask(e) {
+    this.db.prepare(
+      "INSERT INTO tasks (id, owner_id, title, description, assignee, due_date, status, created_at) VALUES (?, ?, ?, ?, ?, ?, 'open', ?)"
+    ).run(e.id, e.owner_id, e.title, e.description || "", e.assignee || "", e.due_date || "", e.created_at);
+  }
+  listTasks(ownerId, status = null, limit = 100) {
+    if (status) {
+      return this.db.prepare("SELECT * FROM tasks WHERE owner_id = ? AND status = ? ORDER BY created_at DESC LIMIT ?").all(ownerId, status, limit);
+    }
+    return this.db.prepare("SELECT * FROM tasks WHERE owner_id = ? ORDER BY created_at DESC LIMIT ?").all(ownerId, limit);
+  }
+  getTask(id, ownerId) {
+    return this.db.prepare("SELECT * FROM tasks WHERE id = ? AND owner_id = ?").get(id, ownerId) || null;
+  }
+  updateTaskStatus(id, ownerId, status) {
+    return this.db.prepare("UPDATE tasks SET status = ?, updated_at = ? WHERE id = ? AND owner_id = ?").run(status, new Date().toISOString(), id, ownerId).changes > 0;
   }
 }
 
