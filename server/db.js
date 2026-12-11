@@ -118,12 +118,31 @@ CREATE TABLE IF NOT EXISTS device_tokens (
   updated_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_token_user ON device_tokens(user_id);
+CREATE TABLE IF NOT EXISTS sessions (
+  id TEXT PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at INTEGER NOT NULL,
+  last_seen_at INTEGER,
+  user_agent TEXT DEFAULT '',
+  ip TEXT DEFAULT '',
+  revoked_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id, revoked_at);
+CREATE TABLE IF NOT EXISTS totp_recovery (
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  code_hash TEXT NOT NULL,
+  used_at INTEGER,
+  PRIMARY KEY (user_id, code_hash)
+);
 `);
 
 // ترحيل H-05: إصدار الرموز — تغيير كلمة المرور يرفع الإصدار فتُرفض كل الجلسات القديمة
 // (IF NOT EXISTS غير مدعوم في ALTER TABLE — نُلتهم الخطأ إذا كان العمود موجودًا)
 try { db.exec("ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 0"); }
 catch (e) { /* العمود موجود مسبقًا — لا شيء */ }
+// ترحيل P0-2: 2FA (TOTP) — سر مؤقت حتى التفعيل، وعلم التفعيل
+try { db.exec("ALTER TABLE users ADD COLUMN totp_secret TEXT"); } catch { /* موجود */ }
+try { db.exec("ALTER TABLE users ADD COLUMN totp_enabled INTEGER NOT NULL DEFAULT 0"); } catch { /* موجود */ }
 
 // ===== استعلامات جاهزة =====
 const stmts = {
@@ -141,13 +160,27 @@ const stmts = {
        AND (m.ephemeral_ttl = 0 OR (m.time + m.ephemeral_ttl * 1000) > ?)
      ORDER BY time DESC, id DESC LIMIT ?`
   ),
+  // ترقيم مؤشري (P0-5): جلب ما قبل معرّف رسالة — بلا OFFSET مكلف
+  historyBefore: db.prepare(
+    `SELECT id, conversation_id AS conversationId, sender_id AS senderId,
+            (SELECT username FROM users WHERE id = m.sender_id) AS senderName,
+            type, ciphertext, iv, ephemeral_ttl, time, key_version, attachment_id AS attachmentId,
+            deleted, edited_at
+     FROM messages m
+     WHERE conversation_id = ?
+       AND id < ?
+       AND (m.ephemeral_ttl = 0 OR (m.time + m.ephemeral_ttl * 1000) > ?)
+     ORDER BY time DESC, id DESC LIMIT ?`
+  ),
   lastMsgId: db.prepare(`SELECT MAX(id) AS m FROM messages WHERE conversation_id = ?`),
   countMsgs: db.prepare(`SELECT COUNT(*) AS c FROM messages`),
   countUsers: db.prepare(`SELECT COUNT(*) AS c FROM users`),
   countConvs: db.prepare(`SELECT COUNT(*) AS c FROM conversations`),
   countMsgs24h: db.prepare(`SELECT COUNT(*) AS c FROM messages WHERE time > ?`),
   findUserByUsername: db.prepare(`SELECT * FROM users WHERE username = ?`),
-  findUserById: db.prepare(`SELECT id, username, email, locale, public_key, created_at, token_version FROM users WHERE id = ?`),
+  findUserById: db.prepare(`SELECT id, username, email, locale, public_key, created_at, token_version, totp_enabled FROM users WHERE id = ?`),
+  // بيانات 2FA فقط — لا تُعرض في أي واجهة عميلة
+  findTotpById: db.prepare(`SELECT id, username, password_hash, totp_secret, totp_enabled FROM users WHERE id = ?`),
   insertUser: db.prepare(
     `INSERT INTO users (username, password_hash, public_key, locale, created_at) VALUES (?, ?, ?, ?, ?)`
   ),
@@ -245,6 +278,26 @@ const stmts = {
   deleteDeviceTokenForUser: db.prepare(`DELETE FROM device_tokens WHERE token = ? AND user_id = ?`),
   userTokens: db.prepare(`SELECT token FROM device_tokens WHERE user_id = ?`),
   bumpTokenVersion: db.prepare(`UPDATE users SET token_version = token_version + 1 WHERE id = ?`),
+  /* ---------------- الجلسات (P0-2) ---------------- */
+  insertSession: db.prepare(
+    `INSERT INTO sessions (id, user_id, created_at, last_seen_at, user_agent, ip) VALUES (?, ?, ?, ?, ?, ?)`
+  ),
+  getSession: db.prepare(`SELECT * FROM sessions WHERE id = ?`),
+  touchSession: db.prepare(`UPDATE sessions SET last_seen_at = ? WHERE id = ?`),
+  revokeSession: db.prepare(`UPDATE sessions SET revoked_at = ? WHERE id = ? AND user_id = ? AND revoked_at IS NULL`),
+  listSessions: db.prepare(
+    `SELECT id, created_at, last_seen_at, user_agent, ip, revoked_at FROM sessions
+     WHERE user_id = ? AND revoked_at IS NULL ORDER BY created_at DESC LIMIT 50`
+  ),
+  deleteSessionsForUser: db.prepare(`DELETE FROM sessions WHERE user_id = ?`),
+  /* ---------------- 2FA / TOTP (P0-2) ---------------- */
+  setTotpSecret: db.prepare(`UPDATE users SET totp_secret = ? WHERE id = ?`),
+  enableTotp: db.prepare(`UPDATE users SET totp_enabled = 1 WHERE id = ?`),
+  disableTotp: db.prepare(`UPDATE users SET totp_enabled = 0, totp_secret = NULL WHERE id = ?`),
+  insertRecoveryCode: db.prepare(`INSERT OR IGNORE INTO totp_recovery (user_id, code_hash) VALUES (?, ?)`),
+  getRecoveryCode: db.prepare(`SELECT * FROM totp_recovery WHERE user_id = ? AND code_hash = ? AND used_at IS NULL`),
+  useRecoveryCode: db.prepare(`UPDATE totp_recovery SET used_at = ? WHERE user_id = ? AND code_hash = ? AND used_at IS NULL`),
+  clearRecoveryCodes: db.prepare(`DELETE FROM totp_recovery WHERE user_id = ?`),
 };
 
 // ===== واجهات عامة =====
@@ -260,9 +313,14 @@ function saveMessage({ conversationId, userId, type, ciphertext, iv, ephemeralTt
   };
 }
 
-function getHistory(conversationId, limit = 100) {
+function getHistory(conversationId, limit = 100, beforeId = null) {
   // إصلاح H-03: الرسالة الزوالية المنتهية لا تُعاد أبدًا — حتى لو أعيد تشغيل الخادم
-  return stmts.history.all(conversationId, Date.now(), limit).reverse();
+  // جلب حد + 1 لمعرفة وجود صفحة أقدم دون طلب إضافي
+  const rows = beforeId == null
+    ? stmts.history.all(conversationId, Date.now(), limit + 1)
+    : stmts.historyBefore.all(conversationId, Number(beforeId), Date.now(), limit + 1);
+  const hasMore = rows.length > limit;
+  return { messages: rows.slice(0, limit).reverse(), hasMore };
 }
 
 function stats() {

@@ -1,6 +1,7 @@
 const express = require("express");
 const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
+const crypto = require("crypto");
 const { stmts } = require("./db");
 
 const router = express.Router();
@@ -19,12 +20,100 @@ if (!process.env.JWT_SECRET) {
 
 const USERNAME_RE = /^[a-zA-Z0-9_]{3,24}$/;
 
-function signToken(user) {
+/* ================== Base32 / TOTP (بدون اعتماديات) ================== */
+const B32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+function base32Encode(buf) {
+  let bits = 0, val = 0, out = "";
+  for (const b of buf) {
+    val = (val << 8) | b; bits += 8;
+    while (bits >= 5) { out += B32[(val >>> (bits - 5)) & 31]; bits -= 5; }
+  }
+  if (bits > 0) out += B32[(val << (5 - bits)) & 31];
+  return out;
+}
+function base32Decode(str) {
+  const s = String(str || "").replace(/=+$/, "").toUpperCase().replace(/\s/g, "");
+  let bits = 0, val = 0; const out = [];
+  for (const c of s) {
+    const idx = B32.indexOf(c);
+    if (idx < 0) throw new Error("bad base32");
+    val = (val << 5) | idx; bits += 5;
+    if (bits >= 8) { out.push((val >>> (bits - 8)) & 255); bits -= 8; }
+  }
+  return Buffer.from(out);
+}
+function hotp(secret, counter) {
+  const key = base32Decode(secret);
+  const buf = Buffer.alloc(8);
+  buf.writeBigUInt64BE(BigInt(counter));
+  const h = crypto.createHmac("sha1", key).update(buf).digest();
+  const off = h[h.length - 1] & 0x0f;
+  return String((h.readUInt32BE(off) & 0x7fffffff) % 1_000_000).padStart(6, "0");
+}
+function verifyTotp(secret, code, window = 1) {
+  const c = Math.floor(Date.now() / 30000);
+  const given = String(code || "").replace(/\s/g, "").padEnd(6, "0");
+  const gb = Buffer.from(given);
+  for (let i = -window; i <= window; i++) {
+    const eb = Buffer.from(hotp(secret, c + i));
+    if (eb.length === gb.length && crypto.timingSafeEqual(eb, gb)) return true;
+  }
+  return false;
+}
+// للمحاكاة في الاختبارات فقط — لا يُستدعى في مسار الإنتاج
+function generateTotpCode(secret, offset = 0) {
+  return hotp(secret, Math.floor(Date.now() / 30000) + offset);
+}
+function hashCode(code) {
+  return crypto.createHash("sha256").update(String(code || "").trim()).digest("hex");
+}
+function generateRecoveryCodes(count = 8) {
+  return Array.from({ length: count }, () => crypto.randomBytes(10).toString("base64url"));
+}
+function verifySecondFactor(row, code) {
+  if (!code) return false;
+  if (row.totp_secret && verifyTotp(row.totp_secret, code)) return true;
+  const h = hashCode(code);
+  const rec = stmts.getRecoveryCode.get(row.id, h);
+  if (rec) { stmts.useRecoveryCode.run(Date.now(), row.id, h); return true; }
+  return false;
+}
+
+/* ================== هوية عامة آمنة ================== */
+function publicUser(row) {
+  return {
+    id: row.id, username: row.username, locale: row.locale,
+    public_key: row.public_key, created_at: row.created_at,
+    token_version: row.token_version || 0,
+    totp_enabled: !!row.totp_enabled,
+  };
+}
+
+/* ================== رموز وجلسات ================== */
+function createSession(userId, req) {
+  const id = crypto.randomUUID();
+  const now = Date.now();
+  stmts.insertSession.run(id, userId, now, now, String(req.get("user-agent") || "").slice(0, 300), String(req.ip || ""));
+  return id;
+}
+function signToken(user, jti = null) {
   // إصلاح H-05: الرمز مختوم بإصدار token_version — رفع الإصدار يقتل كل الجلسات القديمة فورًا
-  return jwt.sign({ sub: user.id, username: user.username, tv: user.token_version || 0 }, JWT_SECRET, { expiresIn: JWT_EXPIRES });
+  // إضافة jti (P0-2): كل دخول جلسة قابلة للإبطال على حدة
+  const payload = { sub: user.id, username: user.username, tv: user.token_version || 0 };
+  if (jti) payload.jti = jti;
+  return jwt.sign(payload, JWT_SECRET, { expiresIn: JWT_EXPIRES });
 }
 function verifyToken(token) {
   try { return jwt.verify(token, JWT_SECRET); } catch { return null; }
+}
+// الجلسات القديمة (قبل إضافة jti) تبقى صالحة حتى انتهاء صلاحيتها أو رفع token_version
+function sessionValid(p, user) {
+  if (!p || !p.jti) return true;
+  const s = stmts.getSession.get(p.jti);
+  if (!s || s.user_id !== user.id || s.revoked_at) return false;
+  // تحديث آخر نشاط بمعدل مخفَّض (لا كتابة مع كل طلب)
+  if (!s.last_seen_at || Date.now() - s.last_seen_at > 300000) stmts.touchSession.run(Date.now(), p.jti);
+  return true;
 }
 function authRequired(req, res, next) {
   const h = req.headers.authorization || "";
@@ -36,10 +125,13 @@ function authRequired(req, res, next) {
   if (!user) return res.status(401).json({ error: "unauthorized" });
   // إصلاح H-05: رمز بإصدار أقدم من الحالي (بعد تغيير كلمة المرور) مرفوض
   if ((p.tv || 0) !== (user.token_version || 0)) return res.status(401).json({ error: "unauthorized" });
+  if (!sessionValid(p, user)) return res.status(401).json({ error: "unauthorized" });
   req.user = user;
+  req.auth = p;
   next();
 }
 
+/* ================== تسجيل ودخول ================== */
 router.post("/register", async (req, res) => {
   const { username, password, publicKey, locale } = req.body || {};
   if (typeof username !== "string" || typeof password !== "string") {
@@ -60,11 +152,12 @@ router.post("/register", async (req, res) => {
     return res.status(409).json({ error: "username taken" });
   }
   const user = stmts.findUserById.get(info.lastInsertRowid);
-  res.json({ token: signToken(user), user });
+  const jti = createSession(user.id, req);
+  res.json({ token: signToken(user, jti), user: publicUser(user) });
 });
 
 router.post("/login", async (req, res) => {
-  const { username, password } = req.body || {};
+  const { username, password, code } = req.body || {};
   if (typeof username !== "string" || typeof password !== "string") {
     return res.status(400).json({ error: "invalid payload" });
   }
@@ -74,11 +167,16 @@ router.post("/login", async (req, res) => {
   if (!ok) return res.status(401).json({ error: "wrong credentials" });
   // إصلاح H-05 (تكميل): كائن المستخدم يجب أن يحمل token_version — كان تسجيل الدخول
   // يصدر رمزًا بـ tv=0 بعد أي رفع للإصدار فيفشل الدخول التالي
-  const user = { id: row.id, username: row.username, locale: row.locale, public_key: row.public_key, created_at: row.created_at, token_version: row.token_version || 0 };
-  res.json({ token: signToken(user), user });
+  const user = publicUser(row);
+  if (row.totp_enabled) {
+    if (!code) return res.json({ totp_required: true, user });
+    if (!verifySecondFactor(row, code)) return res.status(401).json({ error: "invalid 2fa code" });
+  }
+  const jti = createSession(row.id, req);
+  res.json({ token: signToken(user, jti), user });
 });
 
-router.get("/me", authRequired, (req, res) => res.json({ user: req.user }));
+router.get("/me", authRequired, (req, res) => res.json({ user: publicUser(req.user) }));
 
 router.get("/users/:username", authRequired, (req, res) => {
   const u = stmts.findUserByUsername.get(req.params.username);
@@ -97,6 +195,7 @@ router.post("/update-public-key", authRequired, async (req, res) => {
   if (!ok) return res.status(401).json({ error: "wrong password" });
   stmts.updatePublicKey.run(publicKey, req.user.id);
   stmts.bumpTokenVersion.run(req.user.id);
+  stmts.deleteSessionsForUser.run(req.user.id);
   res.json({ ok: true, relogin: true });
 });
 
@@ -109,11 +208,74 @@ router.post("/change-password", authRequired, async (req, res) => {
   if (!ok) return res.status(401).json({ error: "wrong password" });
   stmts.updatePassword.run(await bcrypt.hash(newPassword, 10), req.user.id);
   stmts.bumpTokenVersion.run(req.user.id);
+  stmts.deleteSessionsForUser.run(req.user.id);
   // إصلاح H-05: إبطال كل الجلسات القديمة فورًا — يتضمن الرمز الحالي نفسه
   res.json({ ok: true, relogin: true });
 });
 
-// ===== Key Backup =====
+/* ================== إدارة الجلسات (P0-2) ================== */
+router.get("/sessions", authRequired, (req, res) => {
+  const rows = stmts.listSessions.all(req.user.id);
+  res.json({
+    sessions: rows.map((s) => ({
+      id: s.id, created_at: s.created_at, last_seen_at: s.last_seen_at,
+      user_agent: s.user_agent, ip: s.ip,
+      current: req.auth.jti === s.id,
+    })),
+  });
+});
+
+router.delete("/sessions/:id", authRequired, (req, res) => {
+  const id = String(req.params.id || "");
+  const r = stmts.revokeSession.run(Date.now(), id, req.user.id);
+  if (!r.changes) return res.status(404).json({ error: "session not found" });
+  res.json({ ok: true, relogin: req.auth.jti === id });
+});
+
+/* ================== 2FA / TOTP (P0-2) ================== */
+router.post("/2fa/setup", authRequired, (req, res) => {
+  const row = stmts.findTotpById.get(req.user.id);
+  if (row.totp_enabled) return res.status(400).json({ error: "2FA already enabled" });
+  const secret = base32Encode(crypto.randomBytes(20));
+  stmts.setTotpSecret.run(secret, req.user.id);
+  const label = encodeURIComponent("Yijeeb:" + row.username);
+  res.json({
+    secret,
+    otpauth_url: `otpauth://totp/${label}?secret=${secret}&issuer=Yijeeb&algorithm=SHA1&digits=6&period=30`,
+  });
+});
+
+router.post("/2fa/verify", authRequired, (req, res) => {
+  const { code } = req.body || {};
+  const row = stmts.findTotpById.get(req.user.id);
+  if (!row || !row.totp_secret) return res.status(400).json({ error: "run setup first" });
+  if (row.totp_enabled) return res.status(400).json({ error: "2FA already enabled" });
+  if (!verifyTotp(row.totp_secret, code)) return res.status(401).json({ error: "invalid 2fa code" });
+  stmts.enableTotp.run(row.id);
+  stmts.clearRecoveryCodes.run(row.id);
+  const codes = generateRecoveryCodes();
+  for (const c of codes) stmts.insertRecoveryCode.run(row.id, hashCode(c));
+  // تفعيل 2FA يُبطل كل الجلسات الأخرى (ورمز الحالي) — إعادة دخول بـ2FA
+  stmts.bumpTokenVersion.run(row.id);
+  stmts.deleteSessionsForUser.run(row.id);
+  res.json({ ok: true, relogin: true, recovery_codes: codes });
+});
+
+router.post("/2fa/disable", authRequired, async (req, res) => {
+  const { password, code } = req.body || {};
+  const row = stmts.findTotpById.get(req.user.id);
+  if (!row || !row.totp_enabled) return res.status(400).json({ error: "2FA not enabled" });
+  const ok = await bcrypt.compare(String(password || ""), row.password_hash);
+  if (!ok) return res.status(401).json({ error: "wrong password" });
+  if (!verifySecondFactor(row, code)) return res.status(401).json({ error: "invalid 2fa code" });
+  stmts.disableTotp.run(row.id);
+  stmts.clearRecoveryCodes.run(row.id);
+  stmts.bumpTokenVersion.run(row.id);
+  stmts.deleteSessionsForUser.run(row.id);
+  res.json({ ok: true, relogin: true });
+});
+
+/* ================== Key Backup ================== */
 router.post("/key-backup", authRequired, (req, res) => {
   const { ciphertext, iv, salt, iterations } = req.body || {};
   if (typeof ciphertext !== "string" || typeof iv !== "string" || typeof salt !== "string") {
@@ -135,4 +297,4 @@ router.delete("/key-backup", authRequired, (req, res) => {
   res.json({ ok: true });
 });
 
-module.exports = { router, verifyToken, JWT_SECRET, authRequired };
+module.exports = { router, verifyToken, JWT_SECRET, authRequired, sessionValid, generateTotpCode };

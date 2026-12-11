@@ -98,12 +98,25 @@ window.YijCrypto = (() => {
     return JSON.parse(dec.decode(pt));
   }
 
+  // رقم الأمان (P0-1): بصمة SHA-256 لمفتاحي المحادثة مرتبين — قابلة للمقارنة يدويًا
+  async function sha256Hex(text) {
+    const buf = await crypto.subtle.digest("SHA-256", enc.encode(String(text)));
+    return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
+  }
+  async function safetyNumber(myPublicKey, peerPublicKey) {
+    const a = String(myPublicKey || ""), b = String(peerPublicKey || "");
+    if (!a || !b) return null;
+    const [x, y] = [a, b].sort();
+    return sha256Hex("yijeeb-safety-v1|" + x + "|" + y);
+  }
+
   return {
     genKeypair, deriveShared, encrypt, decrypt,
     generateGroupKey, exportAesKey, importAesKey,
     wrapGroupKeyForMember, unwrapGroupKey,
     encryptFile, decryptFile,
     deriveBackupKey, generateRecoveryCode, createKeyBackup, restoreFromBackup,
+    sha256Hex, safetyNumber,
     b64, unb64,
   };
 })();

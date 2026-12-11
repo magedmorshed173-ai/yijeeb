@@ -5,7 +5,7 @@ const fs = require("fs");
 const crypto = require("crypto");
 const { Server } = require("socket.io");
 const { db, dbPath, stmts, saveMessage, getHistory, stats } = require("./db");
-const { router: authRouter, verifyToken, authRequired } = require("./auth");
+const { router: authRouter, verifyToken, authRequired, sessionValid } = require("./auth");
 const security = require("./security");
 const push = require("./push");
 
@@ -117,6 +117,25 @@ if (process.env.AGENTS_ENABLED !== "0") {
   }
 }
 
+// ===== نسخ احتياطي مجدول (P0-4) — يعمل فقط عند تحديد BACKUP_DIR =====
+let backupTimer = null;
+if (process.env.BACKUP_DIR) {
+  const { backupAll } = require("./backup");
+  const runBackup = () => {
+    try {
+      const r = backupAll({
+        dataDir: DATA_DIR,
+        backupDir: process.env.BACKUP_DIR,
+        keep: Number(process.env.BACKUP_KEEP) || 7,
+      });
+      console.log("[backup]", r.ok ? "ok" : "failed", (r.results || []).map((x) => x.dest || x.error).join(" | "));
+    } catch (e) { console.error("[backup]", e.message); }
+  };
+  setTimeout(runBackup, 10_000).unref();
+  backupTimer = setInterval(runBackup, Number(process.env.BACKUP_INTERVAL_MS) || 24 * 3600 * 1000);
+  if (backupTimer.unref) backupTimer.unref();
+}
+
 // ===== المحادثات =====
 app.get("/api/conversations", authRequired, (req, res) => {
   res.json({ conversations: stmts.convList.all(req.user.id, req.user.id, req.user.id, req.user.id) });
@@ -142,7 +161,14 @@ app.post("/api/conversations", authRequired, (req, res) => {
 
 app.get("/api/conversations/:id/messages", authRequired, (req, res) => {
   if (!stmts.isMember.get(req.params.id, req.user.id)) return res.status(403).json({ error: "forbidden" });
-  res.json({ messages: getHistory(req.params.id, 100) });
+  // ترقيم مؤشري (P0-5): `before` = معرّف أقدم رسالة معروضة — بلا OFFSET
+  let before = null;
+  if (req.query.before != null) {
+    before = Number(req.query.before);
+    if (!Number.isInteger(before) || before <= 0) return res.status(400).json({ error: "bad cursor" });
+  }
+  const { messages, hasMore } = getHistory(req.params.id, 100, before);
+  res.json({ messages, hasMore });
 });
 
 app.get("/api/conversations/:id/members", authRequired, (req, res) => {
@@ -296,6 +322,8 @@ io.use((socket, next) => {
   if (!user) return next(new Error("unauthorized"));
   // إصلاح H-05: رمز صادر قبل رفع token_version (مثلًا بعد تغيير كلمة المرور) يُرفض
   if ((p.tv || 0) !== (user.token_version || 0)) return next(new Error("unauthorized"));
+  // P0-2: الجلسة (jti) يجب أن تكون حية وغير مُبطلة
+  if (!sessionValid(p, user)) return next(new Error("unauthorized"));
   socket.user = user;
   // إصلاح M-01: عدّادان منفصلان — عاصفة مرشحات ICE أثناء مكالمة لا تستهلك حد الرسائل
   socket._msgCount = 0;
@@ -566,6 +594,7 @@ setInterval(() => {
 // إصلاح N-09 (مراجعة v2.0): إغلاق رشيق عند SIGTERM/SIGINT — يشمل إطار الوكلاء (agents.db)
 function gracefulShutdown(sig) {
   console.log(`[shutdown] ${sig} — إغلاق رشيق…`);
+  if (backupTimer) { clearInterval(backupTimer); backupTimer = null; }
   if (agentsRuntime) { try { agentsRuntime.stop(); } catch { /* أُغلق سابقًا */ } }
   server.close(() => process.exit(0));
   setTimeout(() => process.exit(0), 5000).unref();

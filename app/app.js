@@ -78,6 +78,39 @@ function fmtSize(b) {
   return (b / 1024 / 1024).toFixed(1) + " MB";
 }
 function fmtDur(s) { return Math.floor(s / 60) + ":" + String(Math.round(s % 60)).padStart(2, "0"); }
+function mkEl(tag, cls, txt) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (txt !== undefined) e.textContent = txt;
+  return e;
+}
+// QR محلي (المكتبة في /vendor/qrcode.js) — بلا خدمات خارجية
+function qrDataUrl(text, size = 200) {
+  try {
+    if (typeof qrcode !== "function") return "";
+    const qr = qrcode(0, "M");
+    qr.addData(String(text));
+    qr.make();
+    const count = qr.getModuleCount();
+    const cell = Math.max(2, Math.floor(size / count));
+    const px = cell * count;
+    const canvas = document.createElement("canvas");
+    canvas.width = px; canvas.height = px;
+    const ctx = canvas.getContext("2d");
+    ctx.fillStyle = "#ffffff"; ctx.fillRect(0, 0, px, px);
+    ctx.fillStyle = "#042F2E";
+    for (let y = 0; y < count; y++) {
+      for (let x = 0; x < count; x++) {
+        if (qr.isDark(y, x)) ctx.fillRect(x * cell, y * cell, cell, cell);
+      }
+    }
+    return canvas.toDataURL("image/png");
+  } catch { return ""; }
+}
+function formatSafety(hex) {
+  const s = String(hex || "");
+  return s ? s.slice(0, 40).toUpperCase().match(/.{1,5}/g).join(" ") : "—";
+}
 function urlB64ToUint8Array(b64) {
   const pad = "=".repeat((4 - (b64.length % 4)) % 4);
   const base64 = (b64 + pad).replace(/-/g, "+").replace(/_/g, "/");
@@ -87,6 +120,9 @@ function trError(m) {
   const map = {
     "wrong credentials": "errWrongCreds", "username taken": "errNameTaken",
     "too many attempts": "errMany", "unauthorized": "errSession",
+    "invalid 2fa code": "twoFaWrong", "2FA already enabled": "twoFaAlready",
+    "run setup first": "twoFaSetupFirst", "2FA not enabled": "twoFaNotEnabled",
+    "session not found": "sessionNotFound",
   };
   if (map[m]) return t(map[m]);
   if (m.includes("bad username")) return t("errName");
@@ -143,7 +179,13 @@ $("auth-form").addEventListener("submit", async (e) => {
     const path = isRegister ? "/api/auth/register" : "/api/auth/login";
     const body = { username: $("username").value.trim(), password: $("password").value };
     if (isRegister) { body.publicKey = kp.publicKey; body.locale = state.locale; }
-    const data = await api(path, { method: "POST", body: JSON.stringify(body) });
+    let data = await api(path, { method: "POST", body: JSON.stringify(body) });
+    // P0-2: إذا كانت 2FA مفعلة يُطلب رمز TOTP/استرداد قبل إصدار الجلسة
+    if (data && data.totp_required) {
+      const code = prompt(t("twoFaPrompt"));
+      if (!code) throw new Error(t("twoFaRequired"));
+      data = await api(path, { method: "POST", body: JSON.stringify({ ...body, code: String(code).trim() }) });
+    }
     state.token = data.token;
     state.user = data.user;
     localStorage.setItem("yijeeb_token", data.token);
@@ -245,6 +287,149 @@ function leaveApp() {
   $("messages").innerHTML = "";
   $("chat").classList.add("hidden");
   $("auth").classList.remove("hidden");
+}
+
+/* ================== P0-1: رقم الأمان + QR ================== */
+let safetyStream = null, safetyTimer = null;
+function stopSafetyScan() {
+  clearInterval(safetyTimer); safetyTimer = null;
+  if (safetyStream) { try { safetyStream.getTracks().forEach((tr) => tr.stop()); } catch {} safetyStream = null; }
+  const v = $("safety-video");
+  if (v) { try { v.srcObject = null; } catch {} v.classList.add("hidden"); }
+}
+async function openSafety() {
+  const conv = state.activeConv;
+  if (!conv || conv.type !== "dm" || !conv.peerPublicKey || !state.myKeys) return alert(t("keyNotReady"));
+  const num = await YijCrypto.safetyNumber(state.myKeys.publicKey, conv.peerPublicKey);
+  $("safety-number").textContent = formatSafety(num);
+  $("safety-peer").textContent = t("safetyPeer") + ": " + convTitle(conv);
+  $("safety-qr").src = qrDataUrl(state.myKeys.publicKey, 200);
+  $("safety-result").textContent = "";
+  $("safety-manual").value = "";
+  $("safety-video").classList.add("hidden");
+  $("safety-modal").classList.remove("hidden");
+}
+function closeSafety() { stopSafetyScan(); $("safety-modal").classList.add("hidden"); }
+async function verifyPeerKey(key) {
+  if (!state.activeConv || !state.myKeys || !key) return;
+  const num = await YijCrypto.safetyNumber(state.myKeys.publicKey, String(key).trim());
+  const expected = await YijCrypto.safetyNumber(state.myKeys.publicKey, state.activeConv.peerPublicKey);
+  $("safety-result").textContent = (num === expected ? t("safetyMatch") : t("safetyMismatch")) + "\n" + formatSafety(num);
+}
+async function scanSafetyQr() {
+  if (!("BarcodeDetector" in window)) { $("safety-result").textContent = t("qrUnsupported"); return; }
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" } });
+    safetyStream = stream;
+    const video = $("safety-video");
+    video.srcObject = stream; video.classList.remove("hidden");
+    await video.play();
+    const detector = new BarcodeDetector({ formats: ["qr_code"] });
+    const started = Date.now();
+    $("safety-result").textContent = t("safetyScanning");
+    safetyTimer = setInterval(async () => {
+      if (Date.now() - started > 20000) { stopSafetyScan(); $("safety-result").textContent = t("safetyScanFail"); return; }
+      try {
+        const codes = await detector.detect(video);
+        if (codes && codes.length) { stopSafetyScan(); verifyPeerKey(codes[0].rawValue); }
+      } catch { /* لم يكتشف بعد */ }
+    }, 400);
+  } catch { stopSafetyScan(); $("safety-result").textContent = t("safetyScanFail"); }
+}
+
+/* ================== P0-2: 2FA + الجلسات ================== */
+async function loadSecurityPanel() {
+  const box = $("twofa-box"), sess = $("sessions-box");
+  if (!box || !sess) return;
+  box.innerHTML = ""; sess.innerHTML = "";
+  try {
+    const me = await api("/api/auth/me");
+    if (me.user) state.user = me.user;
+    if (state.user.totp_enabled) render2faEnabled(box); else render2faDisabled(box);
+  } catch (e) { box.appendChild(mkEl("p", "hint", t("connErr"))); }
+  try {
+    const { sessions } = await api("/api/auth/sessions");
+    renderSessions(sess, sessions || []);
+  } catch (e) { sess.appendChild(mkEl("p", "hint", t("connErr"))); }
+}
+function render2faDisabled(box) {
+  box.appendChild(mkEl("p", "hint", t("twoFaDisabled")));
+  const b = mkEl("button", "primary", t("twoFaEnable"));
+  b.onclick = setup2fa;
+  box.appendChild(b);
+}
+function render2faEnabled(box) {
+  box.appendChild(mkEl("p", "hint", t("twoFaEnabled")));
+  const form = document.createElement("form");
+  form.className = "twofa-form";
+  const pass = mkEl("input"); pass.type = "password"; pass.placeholder = t("password"); pass.autocomplete = "current-password";
+  const code = mkEl("input"); code.placeholder = t("twoFaCode"); code.autocomplete = "one-time-code";
+  const btn = mkEl("button", "primary", t("twoFaDisable"));
+  form.append(pass, code, btn);
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    try {
+      const r = await api("/api/auth/2fa/disable", { method: "POST", body: JSON.stringify({ password: pass.value, code: code.value.trim() }) });
+      if (r && r.ok) { box.appendChild(mkEl("p", "hint", t("twoFaDisabled"))); setTimeout(leaveApp, 1200); }
+    } catch (err) { box.appendChild(mkEl("p", "hint", trError(err.message))); }
+  };
+  box.appendChild(form);
+}
+async function setup2fa() {
+  const box = $("twofa-box");
+  try {
+    const r = await api("/api/auth/2fa/setup", { method: "POST" });
+    box.innerHTML = "";
+    box.appendChild(mkEl("p", "hint", t("twoFaSecret")));
+    box.appendChild(mkEl("div", "recovery-codes", r.secret));
+    const img = mkEl("img"); img.className = "twofa-qr"; img.src = qrDataUrl(r.otpauth_url, 180); box.appendChild(img);
+    const input = mkEl("input"); input.placeholder = t("twoFaCode"); input.autocomplete = "one-time-code";
+    const btn = mkEl("button", "primary", t("twoFaVerify"));
+    box.append(input, btn);
+    btn.onclick = async () => {
+      try {
+        const v = await api("/api/auth/2fa/verify", { method: "POST", body: JSON.stringify({ code: input.value.trim() }) });
+        if (v && v.ok) showRecoveryCodes(box, v.recovery_codes || []);
+      } catch (err) { box.appendChild(mkEl("p", "hint", trError(err.message))); }
+    };
+  } catch (e) { box.appendChild(mkEl("p", "hint", trError(e.message))); }
+}
+function showRecoveryCodes(box, codes) {
+  box.innerHTML = "";
+  box.appendChild(mkEl("p", "hint", t("twoFaRecoveryNote")));
+  const list = mkEl("div", "recovery-codes");
+  for (const c of codes) list.appendChild(mkEl("div", "recovery-line", c));
+  box.appendChild(list);
+  const copy = mkEl("button", "ghost", t("copy"));
+  copy.onclick = () => { navigator.clipboard.writeText(codes.join("\n")); copy.textContent = t("copied"); };
+  box.appendChild(copy);
+  const relogin = mkEl("button", "primary", t("twoFaRelogin"));
+  relogin.onclick = () => leaveApp();
+  box.appendChild(relogin);
+}
+function renderSessions(box, sessions) {
+  box.appendChild(mkEl("p", "hint", t("sessionsTitle")));
+  if (!sessions.length) { box.appendChild(mkEl("p", "hint", t("noSessions"))); return; }
+  for (const s of sessions) {
+    const row = mkEl("div", "session-row");
+    const info = mkEl("div", "session-info");
+    info.appendChild(mkEl("b", null, s.current ? t("sessionCurrent") : (s.user_agent || t("sessionUnknown"))));
+    info.appendChild(mkEl("small", null, new Date(s.created_at).toLocaleString(state.locale) + (s.ip ? " · " + s.ip : "")));
+    row.appendChild(info);
+    if (!s.current) {
+      const b = mkEl("button", "ghost", t("sessionRevoke"));
+      b.onclick = async () => {
+        try {
+          const r = await api("/api/auth/sessions/" + s.id, { method: "DELETE" });
+          if (r && r.relogin) leaveApp(); else loadSecurityPanel();
+        } catch (err) { box.appendChild(mkEl("p", "hint", trError(err.message))); }
+      };
+      row.appendChild(b);
+    } else {
+      row.appendChild(mkEl("span", "session-badge", t("sessionThis")));
+    }
+    box.appendChild(row);
+  }
 }
 
 // ===== SOCKET =====
@@ -410,8 +595,13 @@ async function openConversation(conv) {
   $("rotate-key").classList.toggle("hidden", conv.type === "dm");
   $("call-audio").classList.toggle("hidden", conv.type !== "dm");
   $("call-video").classList.toggle("hidden", conv.type !== "dm");
+  // P0-1: رقم الأمان/QR للمحادثات الخاصة
+  $("safety-btn").classList.toggle("hidden", conv.type !== "dm");
   $("messages").innerHTML = "";
   $("typing").textContent = "";
+  $("load-older").classList.add("hidden");
+  state.hasMoreMessages = false;
+  state.oldestId = null;
   $("room-avatar").classList.remove("hidden");
   // إصلاح: الأفاتار الجديد يحمل المعرف مباشرة — كان الاستبدال يترك id=null فيكسر الفتح
   const roomAvatar = makeAvatar(convTitle(conv));
@@ -430,14 +620,45 @@ async function openConversation(conv) {
     await ensureGroupKey(conv);
   }
 
-  const { messages } = await api(`/api/conversations/${conv.id}/messages`);
-  for (const m of messages) {
+  const data = await api(`/api/conversations/${conv.id}/messages`);
+  state.hasMoreMessages = !!data.hasMore;
+  state.oldestId = data.messages.length ? data.messages[0].id : null;
+  $("load-older").classList.toggle("hidden", !state.hasMoreMessages);
+  for (const m of data.messages) {
     const env = await openEnvelope(m);
     renderEnvelope(m, env);
   }
   markRead();
   $("msg-input").focus();
 }
+
+// P0-5: تحميل صفحة أقدم من السجل (ترقيم مؤشري)
+async function loadOlder() {
+  const conv = state.activeConv;
+  if (!conv || !state.hasMoreMessages || state.oldestId == null) return;
+  const btn = $("load-older");
+  btn.disabled = true;
+  try {
+    const data = await api(`/api/conversations/${conv.id}/messages?before=${state.oldestId}`);
+    const box = $("messages");
+    const prevHeight = box.scrollHeight;
+    const older = data.messages || [];
+    // prepend بترتيب عكسي حتى تبقى الرسائل مرتبة زمنيًا
+    for (const m of [...older].reverse()) {
+      const env = await openEnvelope(m);
+      renderEnvelope(m, env, true);
+    }
+    state.hasMoreMessages = !!data.hasMore;
+    state.oldestId = older.length ? older[0].id : null;
+    btn.classList.toggle("hidden", !state.hasMoreMessages);
+    box.scrollTop = box.scrollTop + (box.scrollHeight - prevHeight);
+  } catch (e) {
+    $("typing").textContent = t("connErr");
+  } finally {
+    btn.disabled = false;
+  }
+}
+$("load-older").addEventListener("click", loadOlder);
 
 function markRead() {
   const msgs = $("messages").querySelectorAll(".msg");
@@ -458,11 +679,11 @@ async function ensureGroupKey(conv) {
 }
 
 // ===== RENDER =====
-function renderEnvelope(m, env) {
-  if (!env) { appendLocked(m); return; }
-  if (env.k === "voice") appendVoice(m, env);
-  else if (env.k === "file") appendFile(m, env);
-  else appendText(m, env);
+function renderEnvelope(m, env, prepend = false) {
+  if (!env) { appendLocked(m, prepend); return; }
+  if (env.k === "voice") appendVoice(m, env, prepend);
+  else if (env.k === "file") appendFile(m, env, prepend);
+  else appendText(m, env, prepend);
 }
 
 function addQuote(div, env) {
@@ -485,7 +706,7 @@ function addQuote(div, env) {
   });
 }
 
-function appendLocked(m) {
+function appendLocked(m, prepend = false) {
   const div = document.createElement("div");
   const mine = m.senderId === state.user.id;
   div.className = "msg " + (mine ? "mine" : "other");
@@ -493,11 +714,11 @@ function appendLocked(m) {
   const span = document.createElement("span"); span.className = "text"; span.textContent = "🔒";
   const small = document.createElement("small"); small.textContent = fmtTime(m.time);
   div.append(span, small);
-  $("messages").appendChild(div);
-  $("messages").scrollTop = $("messages").scrollHeight;
+  if (prepend) $("messages").prepend(div); else $("messages").appendChild(div);
+  if (!prepend) $("messages").scrollTop = $("messages").scrollHeight;
 }
 
-function appendText(m, env) {
+function appendText(m, env, prepend = false) {
   const mine = m.senderId === state.user.id;
   const div = document.createElement("div");
   div.className = "msg " + (mine ? "mine" : "other");
@@ -516,11 +737,11 @@ function appendText(m, env) {
   } else {
     div.addEventListener("contextmenu", (e) => { e.preventDefault(); showReplyMenu(m, env); });
   }
-  $("messages").appendChild(div);
-  $("messages").scrollTop = $("messages").scrollHeight;
+  if (prepend) $("messages").prepend(div); else $("messages").appendChild(div);
+  if (!prepend) $("messages").scrollTop = $("messages").scrollHeight;
 }
 
-function appendFile(m, env) {
+function appendFile(m, env, prepend = false) {
   const mine = m.senderId === state.user.id;
   const div = document.createElement("div");
   div.className = "msg " + (mine ? "mine" : "other");
@@ -536,8 +757,8 @@ function appendFile(m, env) {
   att.querySelector("b").textContent = env.filename;
   const small = document.createElement("small"); small.textContent = fmtTime(m.time) + (mine ? " ✓" : "");
   div.append(att, small);
-  $("messages").appendChild(div);
-  $("messages").scrollTop = $("messages").scrollHeight;
+  if (prepend) $("messages").prepend(div); else $("messages").appendChild(div);
+  if (!prepend) $("messages").scrollTop = $("messages").scrollHeight;
 
   loadAttachment(env, att).catch(() => {
     att.innerHTML = `<div class="file-card"><span class="f-ico">❌</span><div class="meta"><b></b><small>${t("fileFailed")}</small></div></div>`;
@@ -545,7 +766,7 @@ function appendFile(m, env) {
   });
 }
 
-function appendVoice(m, env) {
+function appendVoice(m, env, prepend = false) {
   const mine = m.senderId === state.user.id;
   const div = document.createElement("div");
   div.className = "msg " + (mine ? "mine" : "other");
@@ -569,8 +790,8 @@ function appendVoice(m, env) {
   row.append(play, wave, dur);
   const small = document.createElement("small"); small.textContent = fmtTime(m.time) + (mine ? " ✓" : "");
   div.append(row, small);
-  $("messages").appendChild(div);
-  $("messages").scrollTop = $("messages").scrollHeight;
+  if (prepend) $("messages").prepend(div); else $("messages").appendChild(div);
+  if (!prepend) $("messages").scrollTop = $("messages").scrollHeight;
 
   loadAttachment(env, null, async (audioBuf) => {
     const blob = new Blob([audioBuf], { type: env.mime || "audio/webm" });
@@ -916,8 +1137,17 @@ $("close-stories").addEventListener("click", () => $("stories-modal").classList.
 $("settings-btn").addEventListener("click", () => {
   $("theme-select").value = document.documentElement.dataset.theme || "dark";
   $("settings-modal").classList.remove("hidden");
+  loadSecurityPanel();
 });
 $("close-settings").addEventListener("click", () => $("settings-modal").classList.add("hidden"));
+$("security-details").addEventListener("toggle", (e) => {
+  if (e.target.open) loadSecurityPanel();
+});
+$("safety-btn").addEventListener("click", openSafety);
+$("safety-close").addEventListener("click", closeSafety);
+$("safety-scan").addEventListener("click", scanSafetyQr);
+$("safety-verify").addEventListener("click", () => verifyPeerKey($("safety-manual").value));
+$("safety-manual").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); verifyPeerKey($("safety-manual").value); } });
 $("theme-select").addEventListener("change", (e) => {
   document.documentElement.dataset.theme = e.target.value;
   localStorage.setItem("yijeeb_theme", e.target.value);
@@ -1161,7 +1391,11 @@ $("back").addEventListener("click", () => {
   state.activeConv = null;
   state.activeKey = null;
   state.replyTo = null;
+  state.hasMoreMessages = false;
+  state.oldestId = null;
   state.envCache.clear();
+  $("load-older").classList.add("hidden");
+  $("safety-btn").classList.add("hidden");
   $("chat-area").classList.add("hidden");
   $("list").classList.remove("hidden");
   $("back").classList.add("hidden");

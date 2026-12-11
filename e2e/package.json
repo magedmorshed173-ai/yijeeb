@@ -1,0 +1,11 @@
+{
+  "name": "yijeeb-e2e",
+  "private": true,
+  "version": "1.0.0",
+  "scripts": {
+    "test": "node smoke.e2e.js"
+  },
+  "devDependencies": {
+    "playwright": "^1.57.0"
+  }
+}

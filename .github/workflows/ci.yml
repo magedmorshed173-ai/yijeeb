@@ -1,0 +1,49 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  server:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.14.0"
+      - name: Install
+        run: cd server && npm ci
+      - name: Unit + integration tests (62)
+        run: cd server && npm test
+      - name: Agent flow examples (10)
+        run: cd server && for f in agents/examples/*_example.js; do node "$f" >/dev/null || exit 1; done
+      - name: Syntax check all JS
+        run: find server app scripts e2e -name '*.js' -not -path '*/node_modules/*' -print0 | xargs -0 -n1 node --check
+      - name: i18n completeness
+        run: node scripts/check-i18n.js
+      - name: Secret scan
+        run: bash scripts/scan-secrets.sh
+      - name: Dependency audit
+        run: cd server && npm audit --omit=dev --audit-level=high
+      - name: HTTP smoke test
+        run: bash scripts/run-smoke.sh
+
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.14.0"
+      - name: Install server dependencies
+        run: cd server && npm ci
+      - name: Install Playwright
+        run: cd e2e && npm install
+      - name: Install Chromium
+        run: cd e2e && npx playwright install --with-deps chromium
+      - name: Browser E2E (register, sessions, safety/QR, agents, 2FA)
+        run: cd e2e && npm test

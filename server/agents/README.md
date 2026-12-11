@@ -124,7 +124,7 @@ agentsRuntime.attach(socket);
 
 ```bash
 cd server
-npm test                                   # 47 اختبارًا — node:test بلا اعتماديات
+npm test                                   # 62 اختبارًا إجمالًا (47 وكلاء + 15 خادمًا)
 node agents/examples/                      # 10 تدفقات كاملة قابلة للتشغيل
 ```
 

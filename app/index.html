@@ -53,6 +53,7 @@
       <span id="me" class="me"></span>
       <button id="call-audio" class="icon hidden" title="📞">📞</button>
       <button id="call-video" class="icon hidden" title="🎥">🎥</button>
+      <button id="safety-btn" class="icon hidden" title="🛡">🛡</button>
       <button id="new-chat" class="icon" title="+">+</button>
       <button id="stories-btn" class="icon" title="◉">◉</button>
       <button id="assistant-btn" class="icon asst-btn" title="✦">✦</button>
@@ -68,6 +69,7 @@
     <div class="search-row">
       <input id="search" data-i18n-ph="search" placeholder="ابحث في الرسائل..." />
     </div>
+    <button id="load-older" class="load-older hidden" data-i18n="loadOlder">تحميل أقدم</button>
     <div id="messages" class="messages"></div>
     <p id="typing" class="typing"></p>
     <div id="reply-bar" class="reply-bar hidden">
@@ -159,8 +161,33 @@
       </form>
       <p id="pass-msg" class="hint"></p>
     </details>
+    <details class="set-details" id="security-details">
+      <summary data-i18n="securityTitle">الأمان والجلسات</summary>
+      <div id="twofa-box" class="security-box"></div>
+      <div id="sessions-box" class="security-box"></div>
+    </details>
     <button id="push-btn" class="ghost" data-i18n="pushOn">تفعيل الإشعارات</button>
     <button id="close-settings" class="ghost" data-i18n="close">إغلاق</button>
+  </div>
+</section>
+
+<!-- ===== SAFETY NUMBER / QR (P0-1) ===== -->
+<section id="safety-modal" class="modal hidden">
+  <div class="modal-card safety-card">
+    <h3 data-i18n="safetyTitle">رقم الأمان</h3>
+    <p class="hint" data-i18n="safetyHint">قارن هذا الرقم مع الطرف الآخر عبر قناة موثوقة. إذا اختلف، قد يكون المفتاح مستبدلًا.</p>
+    <div id="safety-number" class="safety-num">—</div>
+    <p id="safety-peer" class="hint"></p>
+    <div class="safety-qr"><img id="safety-qr" alt="QR" /></div>
+    <p class="hint" data-i18n="safetyQrHint">هذا رمز QR لمفتاحك العام. دع الطرف الآخر يمسحه، أو امسح رمزه أدناه.</p>
+    <div class="safety-actions">
+      <button id="safety-scan" class="ghost" data-i18n="safetyScan">مسح بالكاميرا</button>
+      <input id="safety-manual" data-i18n-ph="safetyManualPh" placeholder="أو الصق المفتاح العام للطرف الآخر" />
+      <button id="safety-verify" class="primary" data-i18n="safetyVerify">تحقق</button>
+    </div>
+    <video id="safety-video" class="safety-video hidden" autoplay playsinline muted></video>
+    <p id="safety-result" class="hint"></p>
+    <button id="safety-close" class="ghost" data-i18n="close">إغلاق</button>
   </div>
 </section>
 
@@ -227,6 +254,7 @@
 <script src="/socket.io/socket.io.js"></script>
 <script src="/i18n.js?v=6"></script>
 <script src="/crypto.js?v=5"></script>
+<script src="/vendor/qrcode.js?v=1"></script>
 <script src="/app.js?v=5"></script>
 <script src="/assistant.js?v=6"></script>
 <script src="/agents.js?v=6"></script>
