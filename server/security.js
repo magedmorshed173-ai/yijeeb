@@ -16,6 +16,9 @@ const securityHeaders = helmet({
       connectSrc: ["'self'", "https://fonts.googleapis.com", "https://fonts.gstatic.com"],
       objectSrc: ["'none'"],
       frameAncestors: ["'none'"],
+      // تحصين إضافي: قصر إرسال النماذج والعناوين الأساسية على الأصل نفسه
+      formAction: ["'self'"],
+      baseUri: ["'self'"],
     },
   },
   crossOriginEmbedderPolicy: false,

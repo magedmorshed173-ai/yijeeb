@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # ============================================================
 # يجيب — تثبيت وتشغيل على لينكس بسطر واحد:
-#   curl -fsSL https://raw.githubusercontent.com/magedmorshed173-ai/yijeeb/main/scripts/install-linux.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/tibatechapp-ship-it/yijeeb/main/scripts/install-linux.sh | bash
 # ============================================================
 set -e
 
-REPO_URL="https://github.com/magedmorshed173-ai/yijeeb.git"
+REPO_URL="https://github.com/tibatechapp-ship-it/yijeeb.git"
 APP_DIR="$HOME/yijeeb"
 
 SUDO=""

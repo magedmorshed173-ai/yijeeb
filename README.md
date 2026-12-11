@@ -112,8 +112,8 @@ yijeeb/
 │   ├── push.js         ← Web Push VAPID
 │   └── agents/         ← إطار الوكلاء الخادمي: 21 وكيلًا (سياسة ← موافقة ← تنفيذ ← تحقق ← تدقيق)
 │       ├── core/ · execution/ · verification/
-│       ├── tests/      ← 32 اختبارًا (node:test)
-│       └── examples/   ← 9 تدفقات قابلة للتشغيل
+│       ├── tests/      ← 47 اختبارًا (node:test)
+│       └── examples/   ← 10 تدفقات قابلة للتشغيل
 ├── render.yaml         ← نشر Render بضغطة
 ├── Dockerfile          ← صورة Docker لكل المنصات + docker-compose.yml
 ├── scripts/            ← مثبّتات كل المنصات (Termux/لينكس/ماك/ويندوز) + المُشغّلات
@@ -124,12 +124,12 @@ yijeeb/
 
 | المنصة | الطريقة | الأمر |
 |--------|---------|-------|
-| 🤖 **أندرويد** | Termux — خادم كامل على هاتفك | `pkg install -y curl && curl -fsSL https://raw.githubusercontent.com/magedmorshed173-ai/yijeeb/main/scripts/install-termux.sh \| bash` |
+| 🤖 **أندرويد** | Termux — خادم كامل على هاتفك | `pkg install -y curl && curl -fsSL https://raw.githubusercontent.com/tibatechapp-ship-it/yijeeb/main/scripts/install-termux.sh \| bash` |
 | 🍎 **آيفون / آيباد** | سفاري ← مشاركة ← «إضافة إلى الشاشة الرئيسية» | — |
-| 🪟 **ويندوز 10/11** | PowerShell | `irm https://raw.githubusercontent.com/magedmorshed173-ai/yijeeb/main/scripts/install-windows.ps1 \| iex` |
-| 🐧 **لينكس** | Bash | `curl -fsSL https://raw.githubusercontent.com/magedmorshed173-ai/yijeeb/main/scripts/install-linux.sh \| bash` |
-| 🍏 **macOS** | Bash + Homebrew | `curl -fsSL https://raw.githubusercontent.com/magedmorshed173-ai/yijeeb/main/scripts/install-mac.sh \| bash` |
-| 🐳 **Docker** | أي نظام تشغيل | `git clone https://github.com/magedmorshed173-ai/yijeeb.git && cd yijeeb && docker compose up -d` |
+| 🪟 **ويندوز 10/11** | PowerShell | `irm https://raw.githubusercontent.com/tibatechapp-ship-it/yijeeb/main/scripts/install-windows.ps1 \| iex` |
+| 🐧 **لينكس** | Bash | `curl -fsSL https://raw.githubusercontent.com/tibatechapp-ship-it/yijeeb/main/scripts/install-linux.sh \| bash` |
+| 🍏 **macOS** | Bash + Homebrew | `curl -fsSL https://raw.githubusercontent.com/tibatechapp-ship-it/yijeeb/main/scripts/install-mac.sh \| bash` |
+| 🐳 **Docker** | أي نظام تشغيل | `git clone https://github.com/tibatechapp-ship-it/yijeeb.git && cd yijeeb && docker compose up -d` |
 
 كل سكربت تثبيت: يتحقق من Node.js 22+ ويثبّته إن غاب ← ينزّل يجيب (أو يحدّثه) ← يجهّز الخادم ← يولّد `JWT_SECRET` ويحفظه تلقائيًا ← يشغّل ويفتح المتصفح.
 
@@ -145,7 +145,7 @@ yijeeb/
 
 ```bash
 # يتطلب Node.js 22.13+ (لأن node:sqlite مدمج)
-git clone https://github.com/magedmorshed173-ai/yijeeb.git && cd yijeeb
+git clone https://github.com/tibatechapp-ship-it/yijeeb.git && cd yijeeb
 cd server
 npm install
 JWT_SECRET=$(node -e "console.log(require('crypto').randomBytes(48).toString('hex'))") npm start
@@ -156,7 +156,7 @@ JWT_SECRET=$(node -e "console.log(require('crypto').randomBytes(48).toString('he
 
 ## النشر على Render
 
-[![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/magedmorshed173-ai/yijeeb)
+[![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/tibatechapp-ship-it/yijeeb)
 
 بضغطة واحدة: الزر يقرأ `render.yaml` تلقائيًا ويُنشئ الخدمة كاملة (JWT_SECRET يُولَّد تلقائيًا، مفاتيح VAPID أول إقلاع).
 
@@ -179,7 +179,7 @@ JWT_SECRET=$(node -e "console.log(require('crypto').randomBytes(48).toString('he
 
 **الخادم (شبكة كاملة)**: 41/41 ✓ — تشمل: تسجيل/دخول، تدفق DM كامل، **E2EE roundtrip بمفاتيح حقيقية (تشفير عميل → خادم → فك عميل)**، مرفقات، مجموعات + تدوير مفاتيح، ستوريز، وإشارات المكالمات كاملة.
 
-**إطار الوكلاء**: 37/37 ✓ — `npm test` في `server/` (node:test بلا اعتماديات): بوابة العقد الحتمية، ملكية الموافقة وصاحب الطلب فقط، المهلة (5 دقائق)، سجل التدقيق: سلسلة + ارتكازات HMAC + كشف العبث، استمرارية الحالة عبر إعادة الإقلاع، عزل المالك في SQL، الأدلة الأربعة للمدقق، قائمة البيضاء للبيانات (لا عمود مشفر)، الابتلاع في التوجيه، دورة المهام الكاملة (بوابة → موافقة → قراءة عكسية → عزل المالك)، وتحمل الأعطال. + 10 أمثلة تدفقات قابلة للتشغيل في `server/agents/examples/`.
+**إطار الوكلاء**: 47/47 ✓ — `npm test` في `server/` (node:test بلا اعتماديات): بوابة العقد الحتمية، ملكية الموافقة وصاحب الطلب فقط، المهلة (5 دقائق)، حد الموافقات المعلقة ومعدل طلبات الوكلاء، سجل التدقيق: سلسلة + ارتكازات HMAC + كشف العبث، استمرارية الحالة عبر إعادة الإقلاع، عزل المالك في SQL، **عرض سجل التدقيق وتاريخ التنفيذ لمالكهما فقط**، **نطاق الإحصاءات والاستعلامات لمحادثات المستخدم نفسه**، الأدلة الأربعة للمدقق، قائمة البيضاء (لا عمود مشفر)، الابتلاع في التوجيه، دورة المهام الكاملة (بوابة → موافقة → قراءة عكسية → عزل المالك)، أرشفة المستندات دون فقدان المحتوى، وتحمل الأعطال. + 10 أمثلة تدفقات قابلة للتشغيل في `server/agents/examples/`.
 
 ## نقاط حرجة
 
@@ -196,10 +196,11 @@ JWT_SECRET=$(node -e "console.log(require('crypto').randomBytes(48).toString('he
 | **2** | **Chat MVP**: شات E2EE + مجموعات + مرفقات + صوتيات | ✅ |
 | **3** | مكالمات صوت وفيديو (WebRTC) | ✅ هذا الإصدار |
 | **+** | تشغيل على كل المنصات: Termux / ويندوز / لينكس / ماك / Docker + صفحة تحميل | ✅ |
-| **4** | تطبيقات iOS / Android (React Native) + متاجر | ⏳ التالية |
+| **4** | تطبيقات أندرويد (TWA ثم React Native) + iOS PWA + متاجر | ⏳ التالية |
 | **5** | تشفير متقدم (Double Ratchet) + رسائل مختفية | ⏳ |
 | **بحوث** | المسح التنافسي الشامل (15 منافسًا، مصفوفة ميزات، RICE/ICE، 74 مصدرًا) | ✅ [docs/competitive-analysis.md](docs/competitive-analysis.md) |
-| **جودة** | المراجعة الدقيقة الشاملة للكود — 25 ملاحظة، 13 إصلاحًا مطبقًا مع اختبار دخاني | ✅ [docs/code-review.md](docs/code-review.md) |
+| **جودة** | مراجعة الكود v3.0: 40 نتيجة (3 حرجة، 2 عالية، 13 متوسطة، 18 منخفضة، 4 معلوماتية) — 36 إصلاحًا مطبقًا مع 47 اختبارًا | ✅ [docs/code-review.md](docs/code-review.md) |
+| **خارطة الطريق** | خطة التطوير الشاملة 2026–2027: أمان، موثوقية، فجوات المنتج (أندرويد/مزامنة/مكالمات/QR)، منصة، مقاييس | ✅ [docs/roadmap.md](docs/roadmap.md) |
 
 ## التقنيات
 

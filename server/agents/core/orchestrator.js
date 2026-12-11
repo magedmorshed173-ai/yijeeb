@@ -44,8 +44,13 @@ class Orchestrator {
     if (request.mode !== AssistantMode.EXECUTE) return response;
 
     // وضع التنفيذ: تنفيذ فوري أو طلب موافقة أو رفض حتمي
+    // حد الإجراءات المقترحة في الطلب الواحد — وكيل شارد لا يستطيع إغراق المخزن
+    const actions = out.proposed_actions.slice(0, 5);
     const summaryParts = [];
-    for (const action of out.proposed_actions) {
+    if (out.proposed_actions.length > actions.length) {
+      summaryParts.push("⚠ اقتُصر الطلب على 5 إجراءات — أعد صياغة الباقي في طلب منفصل");
+    }
+    for (const action of actions) {
       const decision = this.engine.guard.decide(action.tool, user, action.args);
       if (!decision.allowed) {
         const rec = this.engine.execute(action, user.id);
@@ -57,6 +62,10 @@ class Orchestrator {
         // الموافقة إلزامية إذا طلبها الوكيل أو قررها العقد الحتمي —
         // وكيل خاطئ لا يستطيع تجاوز متطلب العقد بإسقاط علمه.
         const appr = this.engine.registerApproval(action, user.id);
+        if (!appr) {
+          summaryParts.push("⚠ حد الموافقات المعلقة (20) — أدر قائمة موافقاتك أولًا");
+          continue;
+        }
         response.pending_approvals.push(appr);
         summaryParts.push("⏳ بانتظار موافقتك: " + (action.summary || action.tool));
         continue;

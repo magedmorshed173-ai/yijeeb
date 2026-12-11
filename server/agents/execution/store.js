@@ -84,9 +84,14 @@ class AgentStore {
     fs.mkdirSync(this.docsDir, { recursive: true });
 
     this.db = new DatabaseSync(path.join(dataDir, "agents.db"));
+    // صلاحية ملف القاعدة: ذاكرات المستخدمين وسجل التدقيق لا تُقرأ لكل مستخدمي النظام
+    try { fs.chmodSync(path.join(dataDir, "agents.db"), 0o600); } catch { /* بعض الأنظمة */ }
     this.db.exec("PRAGMA journal_mode = WAL");
     this.db.exec("PRAGMA synchronous = NORMAL");
     this.db.exec(SCHEMA);
+    for (const suffix of ["-wal", "-shm"]) {
+      try { fs.chmodSync(path.join(dataDir, "agents.db" + suffix), 0o600); } catch { /* قد لا يكون موجودًا */ }
+    }
   }
 
   close() { try { this.db.close(); } catch { /* أُغلق سابقًا */ } }
@@ -128,6 +133,11 @@ class AgentStore {
   }
   ledgerTail(limit = 12) {
     return this.db.prepare("SELECT seq, kind, actor, ts, payload_json, hash FROM ledger_events ORDER BY seq DESC LIMIT ?").all(limit)
+      .map((r) => ({ seq: r.seq, kind: r.kind, actor: r.actor, ts: r.ts, payload: JSON.parse(r.payload_json), hash: r.hash }));
+  }
+  // ذيل السجل خاص بمستخدم بعينه — منع تسريب نشاط المستخدمين الآخرين عبر أداة التدقيق
+  ledgerTailByActor(actor, limit = 12) {
+    return this.db.prepare("SELECT seq, kind, actor, ts, payload_json, hash FROM ledger_events WHERE actor = ? ORDER BY seq DESC LIMIT ?").all(String(actor), limit)
       .map((r) => ({ seq: r.seq, kind: r.kind, actor: r.actor, ts: r.ts, payload: JSON.parse(r.payload_json), hash: r.hash }));
   }
 
@@ -206,6 +216,9 @@ class AgentStore {
   markNotificationRead(id, userId) {
     return this.db.prepare("UPDATE notifications SET status = 'read' WHERE id = ? AND to_user_id = ?").run(id, userId).changes > 0;
   }
+  getNotification(id) {
+    return this.db.prepare("SELECT * FROM notifications WHERE id = ?").get(String(id)) || null;
+  }
 
   /* ---------------- الموافقات ---------------- */
   insertApproval(a) {
@@ -237,6 +250,13 @@ class AgentStore {
     } else {
       this.db.prepare("UPDATE approvals SET status = ? WHERE id = ?").run(status, id);
     }
+  }
+  countPendingApprovals(userId) {
+    return this.db.prepare("SELECT COUNT(*) AS c FROM approvals WHERE user_id = ? AND status = 'pending'").get(String(userId)).c;
+  }
+  // تنظيف دوري: الموافقات المنتهية/المنفذة/المرفوضة تُحذف بعد 24 ساعة
+  cleanupApprovals(beforeIso) {
+    return this.db.prepare("DELETE FROM approvals WHERE status != 'pending' AND created_at < ?").run(beforeIso).changes;
   }
   expireStaleApprovals() {
     const nowIso = new Date().toISOString();

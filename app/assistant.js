@@ -80,8 +80,12 @@
   }
   async function doAudit(action, detail) {
     const L = loadLedger();
-    const prev = L.length ? L[L.length - 1].hash : "GENESIS";
-    const seq = L.length + 1;
+    const meta = loadMeta();
+    // إصلاح: رقم التسلسل يُشتق من آخر حدث (أو قاعدة السجل بعد الاقتطاع) —
+    // كان L.length + 1 يكرر #501 بعد بلوغ حد 500 حدث
+    const last = L.length ? L[L.length - 1] : null;
+    const prev = last ? last.hash : (meta.base_prev || "GENESIS");
+    const seq = last ? last.seq + 1 : (meta.base_seq || 1);
     const e = { seq, ts: now(), actor: h()?.user?.username || "anon", action, detail: String(detail).slice(0, 200), prev: prev };
     e.hash = await sha256([e.seq, e.ts, e.actor, e.action, e.detail, e.prev].join("|"));
     L.push(e);
@@ -354,7 +358,9 @@
     if (convName) {
       const wanted = convName.trim().toLowerCase();
       conv = h().convs.find((c) => convTitle(c).toLowerCase() === wanted) ||
-             h().convs.find((c) => c.peerUsername && c.peerUsername.toLowerCase() === wanted) || conv;
+             h().convs.find((c) => c.peerUsername && c.peerUsername.toLowerCase() === wanted);
+      // إصلاح: الاسم المذكور وغير موجود لا يعني المحادثة المفتوحة — كان قد يرسل لمحادثة خاطئة
+      if (!conv) return { ok: false, reason: T("asstNoConv") };
     }
     if (!conv) return { ok: false, reason: T("asstNoConv") };
     if (!text) return { ok: false, reason: T("asstEmptyDraft") };

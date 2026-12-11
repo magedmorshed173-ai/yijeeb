@@ -37,6 +37,19 @@ const HELP_TEXT = [
   "الخصوصية: نص رسائلك المشفرة لا يراه الخادم أبدًا — كل ما سبق يعمل على بياناتك الخاصة أو بيانات وصفية فقط.",
 ].join("\n");
 
+// مفاتيح لا تصل العميل أبدًا (مسارات خادمية داخلية) — تنظيف قبل أي بث Socket.IO
+const SENSITIVE_CLIENT_KEYS = new Set(["path", "exports_dir"]);
+function scrubForClient(value) {
+  if (Array.isArray(value)) return value.map(scrubForClient);
+  if (!value || typeof value !== "object") return value;
+  const out = {};
+  for (const [k, v] of Object.entries(value)) {
+    if (SENSITIVE_CLIENT_KEYS.has(k)) continue;
+    out[k] = scrubForClient(v);
+  }
+  return out;
+}
+
 function build_runtime({ dataDir, io = null, pushModule = null, yijeebDbPath = null, anchorKey = null }) {
   const store = new AgentStore(dataDir);
   const memory = new MemoryEngine(store);
@@ -91,12 +104,27 @@ function build_runtime({ dataDir, io = null, pushModule = null, yijeebDbPath = n
   function attach(socket) {
     const uid = String(socket.user.id);
 
+    // حد معدل لأحداث الوكلاء — بدونها إغراق الخادم بأوامر متزامنة (كتابة/موافقات/سجل)
+    function checkAgentRate() {
+      const now = Date.now();
+      if (!socket._agentWindow || now - socket._agentWindow > 10000) {
+        socket._agentWindow = now;
+        socket._agentCount = 0;
+      }
+      socket._agentCount++;
+      return socket._agentCount <= 20;
+    }
+    function rateLimited() {
+      socket.emit("agent:reply", { reply: "⚠ كثير من طلبات الوكلاء في وقت قصير — انتظر بضع ثوانٍ ثم أعد المحاولة.", agent: "system" });
+    }
+
     socket.on("agent:run", (payload) => {
+      if (!checkAgentRate()) return rateLimited();
       const text = payload && typeof payload.text === "string" ? payload.text.trim().slice(0, 2000) : "";
       if (!text) return;
       try {
         const resp = orchestrator.handle(AssistantRequest({ user_id: uid, message: text, mode: "execute" }));
-        socket.emit("agent:reply", resp);
+        socket.emit("agent:reply", scrubForClient(resp));
       } catch (e) {
         socket.emit("agent:reply", { reply: "⚠ خطأ غير متوقع في الإطار: " + (e && e.message), agent: "system" });
       }
@@ -107,18 +135,24 @@ function build_runtime({ dataDir, io = null, pushModule = null, yijeebDbPath = n
     });
 
     socket.on("agent:decide", (payload) => {
+      if (!checkAgentRate()) return rateLimited();
       const approvalId = payload && String(payload.approval_id || "");
       const decision = payload && payload.decision;
       if (!approvalId || (decision !== "approved" && decision !== "rejected")) return;
-      const d = engine.decideApproval({ approval_id: approvalId, decision, decided_by: uid });
-      if (!d.ok) return socket.emit("agent:decision", { ok: false, approval_id: approvalId, reason: d.reason });
-      if (decision === "rejected") return socket.emit("agent:decision", { ok: true, approval_id: approvalId, status: "rejected" });
-      const rec = orchestrator.executeApproved(approvalId, uid);
-      socket.emit("agent:execution", {
-        approval_id: approvalId, job_id: rec.job_id, tool: rec.action.tool, status: rec.status,
-        data: rec.tool_result ? rec.tool_result.data : {}, error: rec.tool_result ? rec.tool_result.error : null,
-        checks: rec.verified ? rec.verified.checks : [], reasons: rec.verified ? rec.verified.reasons : [],
-      });
+      try {
+        const d = engine.decideApproval({ approval_id: approvalId, decision, decided_by: uid });
+        if (!d.ok) return socket.emit("agent:decision", { ok: false, approval_id: approvalId, reason: d.reason });
+        if (decision === "rejected") return socket.emit("agent:decision", { ok: true, approval_id: approvalId, status: "rejected" });
+        const rec = orchestrator.executeApproved(approvalId, uid);
+        socket.emit("agent:execution", {
+          approval_id: approvalId, job_id: rec.job_id, tool: rec.action.tool, status: rec.status,
+          data: scrubForClient(rec.tool_result ? rec.tool_result.data : {}), error: rec.tool_result ? rec.tool_result.error : null,
+          checks: rec.verified ? rec.verified.checks : [], reasons: rec.verified ? rec.verified.reasons : [],
+        });
+      } catch (e) {
+        // استثناء في التنفيذ لا يُسقط العملية — يُعاد للمستخدم خطأ واضح
+        socket.emit("agent:decision", { ok: false, approval_id: approvalId, reason: "خطأ داخلي أثناء التنفيذ: " + (e && e.message) });
+      }
     });
   }
 
@@ -128,6 +162,8 @@ function build_runtime({ dataDir, io = null, pushModule = null, yijeebDbPath = n
     try {
       // موافقات تجاوزت مهلتها (5 دقائق) → انتهت تلقائيًا
       store.expireStaleApprovals();
+      // تنظيف الموافقات المنتهية/المنفذة بعد 24 ساعة — منع نمو الجدول بلا حدود
+      store.cleanupApprovals(new Date(Date.now() - 24 * 3600 * 1000).toISOString());
       // تذكيرات مستحقة → إشعار داخلي + دفع ويب + بث للمالك فقط
       const nowMs = Date.now();
       for (const r of store.dueReminders(nowMs)) {
@@ -137,7 +173,10 @@ function build_runtime({ dataDir, io = null, pushModule = null, yijeebDbPath = n
           text: "⏰ تذكير: " + r.text, due_at: "", sender_id: "reminder", created_at: new Date().toISOString(),
         });
         if (pushModule && pushModule.ready) {
-          try { pushModule.sendToUser(Number(r.user_id), { title: "يجيب — تذكير", body: r.text, data: { source: "agent-reminder", reminderId: r.id } }); } catch { /* الدفع اختياري */ }
+          try {
+            const p = pushModule.sendToUser(Number(r.user_id), { title: "يجيب — تذكير", body: r.text, data: { source: "agent-reminder", reminderId: r.id } });
+            if (p && p.catch) p.catch(() => { /* الدفع اختياري */ });
+          } catch { /* الدفع اختياري */ }
         }
         ctx.emitToUser(r.user_id, "agent:reminder:fired", { reminder_id: r.id, text: r.text });
       }
@@ -154,6 +193,7 @@ function build_runtime({ dataDir, io = null, pushModule = null, yijeebDbPath = n
   function stop() {
     if (timer) { clearInterval(timer); timer = null; }
     store.close();
+    try { if (yijeeb && yijeeb.db) yijeeb.db.close(); } catch { /* أُغلق سابقًا */ }
   }
 
   startSweep();

@@ -84,6 +84,9 @@ test("التوجيه الحتمي بالأولويات", () => {
   assert.deepEqual(router.route("ذكّرني بمهمة الاجتماع"), ["reminder", "notification"]);
   assert.deepEqual(router.route("صدّر المهام"), ["export", "data", "report"]);
   assert.deepEqual(router.route("أنشئ مستند خطة العمل: نص"), ["document", "research"]);
+  // إصلاحات v3.0 لحواجز الابتلاع
+  assert.deepEqual(router.route("احفظ ملف: ملاحظات الاجتماع"), ["document", "research"]); // لا تُبتلع للذاكرة
+  assert.deepEqual(router.route("أرسل تقرير المبيعات لأحمد"), ["communication"]); // لا يُبتلع للتقارير
   assert.deepEqual(router.route("مرحبا"), []); // إرشاد
 });
 
@@ -292,20 +295,29 @@ test("عبث المستند → دليل الهوية يفشل → المدقق 
 /* ============ 12) البيانات الآمنة (قائمة بيضاء + readonly) ============ */
 test("data.query: المسموح يعمل بلا أعمدة حساسة / غير المسموح يُرفض", () => {
   const q = registry.get("data.query");
-  const ok = q.execute({ dataset: "overview" });
+  const ok = q.execute({ dataset: "overview" }, "11");
   assert.equal(ok.success, true);
   assert.ok(!JSON.stringify(ok.data).match(/ciphertext|iv|wrapped|secret/i));
-  const bad = q.execute({ dataset: "messages_raw" });
+  const bad = q.execute({ dataset: "messages_raw" }, "11");
   assert.equal(bad.success, false);
   assert.ok(bad.error.includes("غير مسموحة"));
-  const daily = q.execute({ dataset: "messages_daily" });
+  // إصلاح خصوصية: نطاق المستخدم نفسه — لا أعداد عالمية ولا أسماء مستخدمين
+  assert.equal(ok.data.rows[0].conversations, 1);
+  assert.equal(ok.data.rows[0].messages, 5);
+  const users = q.execute({ dataset: "users_recent" }, "11");
+  assert.equal(users.success, false); // أُزيلت مجموعة أسماء المستخدمين
+  const daily = q.execute({ dataset: "messages_daily" }, "11");
   assert.ok(Array.isArray(daily.data.rows) && daily.data.rows.length >= 1);
 });
-test("analytics.summary: عدود وساعة ذروة بلا محتوى", () => {
+test("analytics.summary: عدود وساعة ذروة لنطاق المستخدم فقط", () => {
   const r = registry.get("analytics.summary").execute({}, "11");
   assert.equal(r.data.summary.available, true);
   assert.equal(r.data.summary.messages_total, 5);
-  assert.equal(r.data.summary.users, 3);
+  assert.equal(r.data.summary.conversations, 1);
+  assert.equal(r.data.summary.users, undefined); // لا عدّ مستخدمين عالمي
+  const r33 = registry.get("analytics.summary").execute({}, "33");
+  assert.equal(r33.data.summary.conversations, 0);
+  assert.equal(r33.data.summary.messages_total, 0);
 });
 
 /* ============ 13) سجل التدقيق: سلامة السلسلة والارتكازات (الرئيسي) ============ */
@@ -476,4 +488,94 @@ test("planning: خطة تقريرية بلا أي إجراء مقترح", () => 
   assert.equal(r.executions.length, 0);
   assert.ok(r.reply.includes("خطة مقترحة"));
   assert.ok(r.reply.includes("التهيئة"));
+});
+
+/* ============ 20) إصلاحات المراجعة v3.0 — الملكية والخصوصية وسلامة التحقق ============ */
+test("v3: kb.write يُتحقق منه الآن بالقراءة العكسية (كان يُعلن فشلًا دائمًا)", () => {
+  const rec = engine.execute({ tool: "kb.write", args: { key: "مفتاح v3", value: "قيمة v3" } }, "11");
+  assert.equal(rec.status, "verified");
+  assert.ok(rec.verified.checks.some((c) => c.includes("إعادة قراءة")));
+});
+
+test("v3: audit.query لا يكشف نشاط المستخدمين الآخرين", () => {
+  const r33 = A(33, "أنشئ مهمة: سر كارول");
+  assert.equal(r33.pending_approvals.length, 1);
+  const ev = A(11, "سجل التدقيق").executions[0].tool_result.data.events;
+  assert.ok(Array.isArray(ev));
+  assert.ok(ev.every((e) => e.actor === "11"));
+  assert.ok(!JSON.stringify(ev).includes("سر كارول"));
+});
+
+test("v3: verify.history مقيد بمالك سجل التنفيذ", () => {
+  const r11 = A(11, "إحصائيات");
+  const job = r11.executions[0].job_id;
+  const r22 = A(22, "نتائج التحقق " + job);
+  assert.equal(r22.executions[0].status, "failed");
+  const mine = A(11, "نتائج التحقق " + job);
+  assert.equal(mine.executions[0].status, "verified");
+});
+
+test("v3: إشعار متبادل يُتحقق منه من مخزن المستلم", () => {
+  const rec = engine.execute({ tool: "notification.manage", args: { op: "send", to_user_id: "22", text: "مراجعة المستند" } }, "11");
+  assert.equal(rec.status, "verified");
+  assert.ok(rec.verified.checks.some((c) => c.includes("المستلم")));
+});
+
+test("v3: استيراد متكرر يُتحقق منه بمعرفات كل استيراد", () => {
+  const imp = (key) => {
+    const r = A(11, 'استورد إلى المعرفة: ```json\n[{"key":"' + key + '","value":"v"}]\n```');
+    assert.equal(r.pending_approvals.length, 1);
+    const appr = r.pending_approvals[0];
+    assert.ok(engine.decideApproval({ approval_id: appr.approval_id, decision: "approved", decided_by: "11" }).ok);
+    return orchestrator.executeApproved(appr.approval_id, "11");
+  };
+  assert.equal(imp("مفتاح1").status, "verified");
+  assert.equal(imp("مفتاح2").status, "verified");
+});
+
+test("v3: أرشفة مستند تحفظ محتواه الفعلي وتستعيده", () => {
+  const d = registry.get("doc.create").execute({ title: "خطة v3", content: "سطر أول\nسطر ثانٍ مهم" }, "11");
+  const arc = registry.get("archive.manage").execute({ op: "archive", ref_kind: "doc", ref_id: d.data.document.id }, "11");
+  assert.equal(arc.success, true);
+  const arcRow = store.listArchives("11", 5)[0];
+  assert.ok(arcRow.content.includes("سطر ثانٍ مهم"));
+  const restored = registry.get("archive.manage").execute({ op: "restore", archive_id: arc.data.archives[0].id }, "11");
+  assert.equal(restored.success, true);
+  const docs = store.listDocs("11", 5);
+  const doc = store.getDoc(docs[0].id, "11");
+  assert.ok(fs.readFileSync(doc.path, "utf8").includes("سطر ثانٍ مهم"));
+});
+
+test("v3: ترجمة إلى لغة النص نفسه لا تنتج لغة خاطئة", () => {
+  const r = registry.get("translate.run").execute({ text: "Hello there", to: "en" });
+  assert.equal(r.success, true);
+  assert.equal(r.data.mode, "same");
+  assert.equal(r.data.text, "Hello there");
+});
+
+test("v3: حد الموافقات المعلقة يمنع إغراق المخزن", () => {
+  for (let i = 0; i < 20; i++) A(11, "صدّر الذاكرة");
+  assert.equal(store.countPendingApprovals("11"), 20);
+  const r = A(11, "صدّر الذاكرة");
+  assert.equal(r.pending_approvals.length, 0);
+  assert.ok(r.reply.includes("حد الموافقات"));
+});
+
+test("v3: تنظيف الموافقات المنتهية يحدث في المسح", () => {
+  const r = A(22, "صدّر الذاكرة");
+  const id = r.pending_approvals[0].approval_id;
+  store.updateApprovalStatus(id, "executed");
+  store.db.prepare("UPDATE approvals SET created_at = '2020-01-01T00:00:00.000Z' WHERE id = ?").run(id);
+  const n = store.cleanupApprovals(new Date().toISOString());
+  assert.ok(n >= 1);
+});
+
+test("v3: حد معدل agent:run يحمي الخادم من الإغراق", () => {
+  const handlers = {};
+  const emitted = [];
+  const fake = { user: { id: 11 }, emit: (ev, pl) => emitted.push({ ev, pl }), on: (ev, fn) => { handlers[ev] = fn; } };
+  rt.attach(fake);
+  for (let i = 0; i < 25; i++) handlers["agent:run"]({ text: "مرحبا" });
+  const rl = emitted.find((x) => x.ev === "agent:reply" && String(x.pl && x.pl.reply).includes("كثير من طلبات"));
+  assert.ok(rl);
 });

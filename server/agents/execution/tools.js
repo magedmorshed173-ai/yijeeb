@@ -121,9 +121,11 @@ class KbWriteTool extends Tool {
     this.ctx.store.insertKb(entry);
     return ToolResult({ success: true, data: { id: entry.id, key: entry.key, value: entry.value, source: entry.source, created_at: entry.created_at } });
   }
-  probe(action, actorId) {
-    const row = this.ctx.store.getKb(action.args.id || "", String(actorId));
-    if (row && row.key === action.args.key && row.value === action.args.value) {
+  probe(_action, actorId, result) {
+    if (!result || !result.success || !result.data) return [];
+    // إصلاح: كان الفحص يقرأ action.args.id (غير موجود) فيفشل دائمًا رغم نجاح الكتابة
+    const row = this.ctx.store.getKb(result.data.id, String(actorId));
+    if (row && row.key === result.data.key && row.value === result.data.value) {
       return [EvidenceArtifact("readback", "إعادة قراءة من المخزن: الملاحظة محفوظة بنفس المفتاح والقيمة", { found: true })];
     }
     return [EvidenceArtifact("readback", "إعادة القراءة لم تجد الملاحظة بالقيمة نفسها", { found: false })];
@@ -140,7 +142,7 @@ class KbSearchTool extends Tool {
   execute(args, actorId) {
     const q = String(args.q || "").trim();
     if (!q) return ToolResult({ success: false, error: "استعلام البحث فارغ" });
-    const limit = Math.min(Number(args.limit) || 20, 50);
+    const limit = Math.max(1, Math.min(Number(args.limit) || 20, 50));
     const qTokens = _tokens(q);
     const rows = this.ctx.store.listKb(String(actorId), null, 500);
     const results = rows
@@ -196,6 +198,11 @@ class TranslateTool extends Tool {
       return ToolResult({ success: false, error: "القاموس المحلي يغطي العربية والإنجليزية فقط (المطلوب: " + target + ")" });
     }
     const src = lang === "ar" ? { ph: AR_PHRASES, w: AR_WORDS } : { ph: EN_PHRASES, w: EN_WORDS };
+    // إصلاح: إن كانت لغة الهدف هي لغة النص أصلًا فلا معنى للترجمة — كان القاموس يرتد
+    // إلى اللغة الأخرى فينتج نصًا خاطئ اللغة
+    if (target === lang) {
+      return ToolResult({ success: true, data: { from: lang, to: target, text, mode: "same", note: "النص أصلاً بلغة الهدف" } });
+    }
     const norm = stripTashkeel(text).replace(/[،,.!؟?;:]+/g, " ").trim();
     // 1) مطابقة عبارة كاملة
     if (src.ph[norm.toLowerCase()]) {
@@ -234,6 +241,10 @@ class ReminderManageTool extends Tool {
       const at = Number(args.at_ms) > 0 ? Number(args.at_ms) : parseWhen(String(args.raw_text || args.text || ""));
       if (!text) return ToolResult({ success: false, error: "نص التذكير مطلوب" });
       if (!at || at <= Date.now()) return ToolResult({ success: false, error: "وقت التذكير غير صالح — مثال: «بعد 10 دقائق» أو «الساعة 9 مساءً»" });
+      // حد التذكيرات النشطة لكل مستخدم — منع إغراق المخزن والإشعارات
+      if (this.ctx.store.listReminders(String(actorId), true, 1000).length >= 200) {
+        return ToolResult({ success: false, error: "بلغت حد التذكيرات النشطة (200) — ألغِ بعضها أولًا" });
+      }
       const r = { id: newId("rem"), user_id: String(actorId), text, remind_at: at, created_at: utcnow() };
       this.ctx.store.insertReminder(r);
       return ToolResult({ success: true, data: { id: r.id, text: r.text, at: new Date(at).toISOString(), op } });
@@ -274,6 +285,11 @@ class NotificationManageTool extends Tool {
       return row.n > 0;
     } catch { return null; }
   }
+  _userExists(id) {
+    const yb = this.ctx.yijeeb;
+    if (!yb || !yb.db) return true; // في البيئات المعزولة بلا قاعدة يجيب لا نمنع الاختبار
+    try { return !!yb.db.prepare("SELECT 1 FROM users WHERE id = ?").get(Number(id)); } catch { return false; }
+  }
   execute(args, actorId) {
     const op = String(args.op || "list");
     if (op === "send") {
@@ -281,6 +297,7 @@ class NotificationManageTool extends Tool {
       if (!text) return ToolResult({ success: false, error: "نص الإشعار مطلوب" });
       const to = args.to_user_id ? String(args.to_user_id) : String(actorId);
       if (to !== String(actorId)) {
+        if (!this._userExists(to)) return ToolResult({ success: false, error: "المستخدم المستهدف غير موجود" });
         const shared = this._sharesConversation(actorId, to);
         if (shared !== true) {
           return ToolResult({ success: false, error: "الإرسال لمستخدم آخر يتطلب اشتراك محادثة مشتركة موثقة" });
@@ -289,7 +306,10 @@ class NotificationManageTool extends Tool {
       const n = { id: newId("notif"), to_user_id: to, text, sender_id: String(actorId), due_at: "", created_at: utcnow() };
       this.ctx.store.insertNotification(n);
       if (this.ctx.push && this.ctx.push.ready) {
-        try { this.ctx.push.sendToUser(Number(to), { title: "يجيب", body: text, data: { source: "agent" } }); } catch { /* الدفع اختياري */ }
+        try {
+          const p = this.ctx.push.sendToUser(Number(to), { title: "يجيب", body: text, data: { source: "agent" } });
+          if (p && p.catch) p.catch(() => { /* الدفع اختياري */ });
+        } catch { /* الدفع اختياري */ }
       }
       return ToolResult({ success: true, data: { id: n.id, to: to, text, op } });
     }
@@ -304,9 +324,10 @@ class NotificationManageTool extends Tool {
   probe(action, actorId, result) {
     if (!result.success) return [];
     if (action.args.op === "send") {
-      const rows = this.ctx.store.listNotifications(String(actorId), false, 200);
-      const found = rows.some((r) => r.id === result.data.id);
-      return [EvidenceArtifact("readback", found ? "الإشعار مقروء عكسًا من المخزن" : "الإشعار غير موجود بعد الكتابة", { found })];
+      // إصلاح: كان الفحص يبحث في إشعارات المرسل لا المستلم — فشل خاطئ في الإرسال المتبادل
+      const row = this.ctx.store.getNotification(result.data.id);
+      const ok = row && row.to_user_id === String(result.data.to);
+      return [EvidenceArtifact("readback", ok ? "الإشعار مقروء عكسًا من مخزن المستلم" : "الإشعار غير موجود بعد الكتابة", { found: !!ok })];
     }
     return [EvidenceArtifact("receipt", "عملية إشعار: " + result.data.op)];
   }
@@ -359,6 +380,7 @@ class DocCreateTool extends Tool {
     const id = newId("doc");
     const p = path.join(this.ctx.store.docsDir, id + ".md");
     fs.writeFileSync(p, "# " + title + "\n\n" + content, "utf8");
+    try { fs.chmodSync(p, 0o600); } catch { /* بعض الأنظمة */ }
     const bytes = fs.statSync(p).size;
     const rec = { id, owner_id: String(actorId), title, path: p, bytes, sha256: sha256Hex(fs.readFileSync(p)), created_at: utcnow() };
     this.ctx.store.insertDoc(rec);
@@ -413,21 +435,33 @@ class ReportGenerateTool extends Tool {
 /* --- 10) التحليلات (بيانات وصفية فقط — لا محتوى رسائل) --- */
 class AnalyticsSummaryTool extends Tool {
   contract = ToolContract({
-    name: "analytics.summary", description: "إحصاءات عامة من بيانات وصفية (عدود/توقيت) — لا يقرأ نص الرسائل المشفرة أبدًا",
+    name: "analytics.summary", description: "إحصاءات وصفية من محادثات المستخدم نفسه (عدود/توقيت) — لا يقرأ نص الرسائل المشفرة أبدًا",
     permission: "analytics.read", requires_approval: false,
     input_schema: {}, result_display: ["summary"],
   });
-  execute() {
+  _scope(yb, actorId) {
+    try {
+      return yb.db.prepare("SELECT conversation_id FROM conversation_members WHERE user_id = ?").all(Number(actorId)).map((r) => r.conversation_id);
+    } catch { return null; }
+  }
+  execute(_args, actorId) {
     const yb = this.ctx.yijeeb;
     if (!yb || !yb.db) return ToolResult({ success: true, data: { summary: { available: false, note: "قاعدة يجيب غير متاحة في هذه البيئة" } } });
+    // إصلاح خصوصية: الإحصاءات مقصورة على محادثات المستخدم نفسه — كانت أعدادًا عامة
+    // (كل المستخدمين/المحادثات) تُكشف لأي مستخدم مصادق خلف بوابات وكلاء
+    const ids = this._scope(yb, actorId);
+    if (ids === null) return ToolResult({ success: false, error: "تعذر تحديد نطاق محادثاتك" });
+    if (!ids.length) {
+      return ToolResult({ success: true, data: { summary: { available: true, conversations: 0, messages_total: 0, messages_last_24h: 0, busiest_hour_utc: null } } });
+    }
     try {
-      const users = yb.db.prepare("SELECT COUNT(*) AS c FROM users").get().c;
-      const convs = yb.db.prepare("SELECT COUNT(*) AS c FROM conversations").get().c;
-      const msgs = yb.db.prepare("SELECT COUNT(*) AS c FROM messages").get().c;
-      const msgs24 = yb.db.prepare("SELECT COUNT(*) AS c FROM messages WHERE time > ?").get(Date.now() - 86_400_000).c;
+      const ph = ids.map(() => "?").join(",");
+      const scope = `conversation_id IN (${ph})`;
+      const msgs = yb.db.prepare(`SELECT COUNT(*) AS c FROM messages WHERE ${scope}`).get(...ids).c;
+      const msgs24 = yb.db.prepare(`SELECT COUNT(*) AS c FROM messages WHERE ${scope} AND time > ?`).get(...ids, Date.now() - 86_400_000).c;
       // ساعة الذروة — توقيت فقط، لا محتوى
-      const rows = yb.db.prepare("SELECT strftime('%H', time / 1000, 'unixepoch') AS h, COUNT(*) AS c FROM messages GROUP BY h ORDER BY c DESC LIMIT 1").get();
-      return ToolResult({ success: true, data: { summary: { available: true, users, conversations: convs, messages_total: msgs, messages_last_24h: msgs24, busiest_hour_utc: rows ? rows.h + ":00" : null } } });
+      const rows = yb.db.prepare(`SELECT strftime('%H', time / 1000, 'unixepoch') AS h, COUNT(*) AS c FROM messages WHERE ${scope} GROUP BY h ORDER BY c DESC LIMIT 1`).get(...ids);
+      return ToolResult({ success: true, data: { summary: { available: true, conversations: ids.length, messages_total: msgs, messages_last_24h: msgs24, busiest_hour_utc: rows ? rows.h + ":00" : null } } });
     } catch (e) {
       return ToolResult({ success: false, error: "فشل الاستعلام الوصفي: " + e.message });
     }
@@ -439,25 +473,45 @@ class AnalyticsSummaryTool extends Tool {
 }
 
 /* --- 11) استعلام بيانات بأعمدة بيضاء (readonly حصريًا) --- */
+// قائمة بيضاء مقفلة — كل مجموعة تُبنى لاحترام نطاق محادثات المستخدم نفسه (لا بيانات عابرة للمستخدمين)
 const DATA_WHITELIST = Object.freeze({
-  overview: { sql: "SELECT (SELECT COUNT(*) FROM users) AS users, (SELECT COUNT(*) FROM conversations) AS conversations, (SELECT COUNT(*) FROM messages) AS messages", note: "عدّ عام" },
-  messages_daily: { sql: "SELECT date(time / 1000, 'unixepoch') AS day, COUNT(*) AS messages FROM messages GROUP BY day ORDER BY day DESC LIMIT 30", note: "عدد الرسائل يوميًا (توقيت فقط)" },
-  users_recent: { sql: "SELECT username, created_at FROM users ORDER BY created_at DESC LIMIT 20", note: "أحدث المستخدمين (أسماء وأزمنة فقط)" },
+  overview: {
+    note: "عدّ محادثاتك ورسائلها (لا بيانات المستخدمين الآخرين)",
+    build: (ph) => `SELECT (SELECT COUNT(*) FROM conversations WHERE id IN (${ph})) AS conversations,
+                           (SELECT COUNT(*) FROM messages WHERE conversation_id IN (${ph})) AS messages`,
+  },
+  messages_daily: {
+    note: "عدد رسائلك يوميًا (توقيت فقط)",
+    build: (ph) => `SELECT date(time / 1000, 'unixepoch') AS day, COUNT(*) AS messages FROM messages WHERE conversation_id IN (${ph}) GROUP BY day ORDER BY day DESC LIMIT 30`,
+  },
 });
 class DataQueryTool extends Tool {
   contract = ToolContract({
-    name: "data.query", description: "استعلامات وصفية معدودة بقائمة بيضاء على اتصال readonly — لا نصوص مشفرة في أي ناتج",
+    name: "data.query", description: "استعلامات وصفية معدودة بقائمة بيضاء على اتصال readonly — نطاق محادثاتك فقط",
     permission: "data.query", requires_approval: false,
-    input_schema: { dataset: "overview|messages_daily|users_recent" }, result_display: ["rows"],
+    input_schema: { dataset: "overview|messages_daily" }, result_display: ["rows"],
   });
-  execute(args) {
-    const ds = DATA_WHITELIST[String(args.dataset || "")];
+  _scope(yb, actorId) {
+    try {
+      return yb.db.prepare("SELECT conversation_id FROM conversation_members WHERE user_id = ?").all(Number(actorId)).map((r) => r.conversation_id);
+    } catch { return null; }
+  }
+  execute(args, actorId) {
+    const name = String(args.dataset || "");
+    const ds = DATA_WHITELIST[name];
     if (!ds) return ToolResult({ success: false, error: "مجموعة بيانات غير مسموحة — المسموح: " + Object.keys(DATA_WHITELIST).join(", ") });
     const yb = this.ctx.yijeeb;
     if (!yb || !yb.db) return ToolResult({ success: false, error: "قاعدة يجيب غير متاحة في هذه البيئة" });
+    // إصلاح خصوصية: النطاق محادثات المستخدم نفسه — كانت الاستعلامات تعيد أعدادًا عالمية
+    // وقائمة أسماء المستخدمين (users_recent) لأي مستخدم مصادق
+    const ids = this._scope(yb, actorId);
+    if (ids === null) return ToolResult({ success: false, error: "تعذر تحديد نطاق محادثاتك" });
+    if (!ids.length) return ToolResult({ success: true, data: { dataset: name, note: ds.note, rows: name === "overview" ? [{ conversations: 0, messages: 0 }] : [] } });
     try {
-      const rows = yb.db.prepare(ds.sql).all();
-      return ToolResult({ success: true, data: { dataset: args.dataset, note: ds.note, rows } });
+      // معاملات موضعية ?1..?N — تُستخدم في أكثر من استعلام فرعي بالمقابل نفسه
+      const ph = ids.map((_, i) => "?" + (i + 1)).join(",");
+      const rows = yb.db.prepare(ds.build(ph)).all(...ids);
+      return ToolResult({ success: true, data: { dataset: name, note: ds.note, rows } });
     } catch (e) {
       return ToolResult({ success: false, error: "فشل الاستعلام: " + e.message });
     }
@@ -465,7 +519,7 @@ class DataQueryTool extends Tool {
   probe(_a, _u, result) {
     if (!result.success) return [];
     // دليل مستقل: لا عمود مشفر في الناتج — فحص أسماء الأعمدة الفعلية
-    const leaked = (result.data.rows || []).some((r) => Object.keys(r).some((k) => /ciphertext|iv|wrapped|secret|password/i.test(k)));
+    const leaked = (result.data.rows || []).some((r) => Object.keys(r).some((k) => /ciphertext|iv|wrapped|secret|password|username|public_key/i.test(k)));
     return [EvidenceArtifact("receipt", leaked ? "تحذير: عمود حساس في الناتج!" : "استعلام بيضاء نظيف — لا أعمدة حساسة (" + result.data.dataset + ")", { found: !leaked })];
   }
 }
@@ -519,6 +573,7 @@ class ExportDataTool extends Tool {
     const p = path.join(this.ctx.store.exportDir, id + ".json");
     const body = JSON.stringify(payload, null, 2);
     fs.writeFileSync(p, body, "utf8");
+    try { fs.chmodSync(p, 0o600); } catch { /* بعض الأنظمة */ }
     const sha = sha256Hex(fs.readFileSync(p));
     this.ctx.store.insertExport({ id, owner_id: String(actorId), kind, path: p, count: items.length, sha256: sha, created_at: utcnow() });
     return ToolResult({ success: true, data: { export: { id, kind, count: items.length, bytes: body.length, sha256: sha, path: p } } });
@@ -556,32 +611,39 @@ class ImportDataTool extends Tool {
     if (items.length > IMPORT_LIMITS.max_items) return ToolResult({ success: false, error: "عدد العناصر يتجاوز الحد (" + IMPORT_LIMITS.max_items + ")" });
     let inserted = 0;
     const rejected = [];
+    const ids = [];
     for (const it of items) {
       if (kind === "kb") {
         const key = String((it && it.key) || "").trim().slice(0, 120);
         const value = String((it && it.value) || "").trim().slice(0, IMPORT_LIMITS.max_item_bytes);
         if (!key || !value) { rejected.push("عنصر بلا مفتاح/قيمة"); continue; }
-        this.ctx.store.insertKb({ id: newId("kb"), owner_id: String(actorId), key, value, source: "import", created_at: utcnow() });
+        const id = newId("kb");
+        this.ctx.store.insertKb({ id, owner_id: String(actorId), key, value, source: "import", created_at: utcnow() });
+        ids.push(id);
         inserted++;
       } else {
         const content = String((it && it.content) || "").trim().slice(0, IMPORT_LIMITS.max_item_bytes);
         const itemKind = ["personal", "preference", "task"].includes(it && it.kind) ? it.kind : "personal";
         if (!content) { rejected.push("عنصر بلا محتوى"); continue; }
-        this.ctx.memory.remember(String(actorId), { kind: itemKind, content, source: "import" });
+        const entry = this.ctx.memory.remember(String(actorId), { kind: itemKind, content, source: "import" });
+        if (entry) ids.push(entry.id);
         inserted++;
       }
     }
-    return ToolResult({ success: true, data: { import: { kind, requested: items.length, inserted, rejected: rejected.length, owner: String(actorId) } } });
+    return ToolResult({ success: true, data: { import: { kind, requested: items.length, inserted, rejected: rejected.length, owner: String(actorId), ids } } });
   }
   probe(_action, actorId, result) {
     if (!result.success) return [];
     const imp = result.data.import;
-    // قراءة عكسية: العدد الفعلي في المخزن يطابق المُدخل
-    const rows = imp.kind === "kb"
-      ? this.ctx.store.listKb(String(actorId), null, 10_000).filter((r) => r.source === "import").length
-      : this.ctx.memory.recall(String(actorId), { limit: 10_000 }).filter((r) => r.source === "import").length;
+    // إصلاح: القراءة العكسية تتحقق من معرفات هذا الاستيراد تحديدًا — كان العدّ الكلي
+    // لعناصر "import" يجعل أي استيراد ثانٍ يفشل التحقق
+    const check = (id) => imp.kind === "kb"
+      ? !!this.ctx.store.getKb(id, String(actorId))
+      : (() => { const m = this.ctx.store.getMemory(id); return !!(m && m.owner_id === String(actorId)); })();
+    const sample = (imp.ids || []).slice(0, 200);
+    const ok = sample.length > 0 && sample.every(check);
     return [EvidenceArtifact("readback",
-      "قراءة عكسية: " + rows + " عنصر مستورد في المخزن مقابل " + imp.inserted + " مُدرجًا", { found: rows === imp.inserted })];
+      "قراءة عكسية: " + sample.filter(check).length + " من " + sample.length + " معرفًا مستوردًا موجودًا في المخزن", { found: ok })];
   }
 }
 
@@ -593,6 +655,14 @@ class ArchiveManageTool extends Tool {
     input_schema: { op: "archive|list|restore", ref_kind: "kb|doc", ref_id: "string?", reason: "string?", archive_id: "string?" },
     result_display: ["archives"],
   });
+  // قراءة جسم المستند الفعلي (بدون ترويسة doc.create) — الأرشفة كانت تحفظ نصًا بديلًا
+  _docBody(doc) {
+    try {
+      const raw = fs.readFileSync(doc.path, "utf8");
+      const marker = "# " + doc.title + "\n\n";
+      return raw.startsWith(marker) ? raw.slice(marker.length) : raw;
+    } catch { return null; }
+  }
   execute(args, actorId) {
     const op = String(args.op || "list");
     const uid = String(actorId);
@@ -603,10 +673,16 @@ class ArchiveManageTool extends Tool {
       if (refKind === "kb") src = this.ctx.store.getKb(refId, uid);
       else {
         const doc = this.ctx.store.getDoc(refId, uid);
-        if (doc) src = { key: doc.title, value: "مستند (" + doc.bytes + " بايت)", source: "doc" };
+        if (doc) {
+          const body = this._docBody(doc);
+          if (body == null) return ToolResult({ success: false, error: "تعذر قراءة المستند من القرص للأرشفة" });
+          src = { key: doc.title, value: body, source: "doc" };
+        }
       }
       if (!src) return ToolResult({ success: false, error: "العنصر غير موجود أو ليس ملكك" });
-      const rec = { id: newId("arc"), owner_id: uid, kind: refKind, ref_id: refId, name: src.key, content: String(src.value).slice(0, 8000), size_bytes: String(src.value).length, reason: String(args.reason || "").slice(0, 300), archived_by: uid, archived_at: utcnow() };
+      // إصلاح: يُحفظ المحتوى الفعلي (حتى 200KB) لا وصف «مستند (N بايت)» — الاسترجاع كان يفقد النص
+      const content = String(src.value).slice(0, 200_000);
+      const rec = { id: newId("arc"), owner_id: uid, kind: refKind, ref_id: refId, name: src.key, content, size_bytes: content.length, reason: String(args.reason || "").slice(0, 300), archived_by: uid, archived_at: utcnow() };
       this.ctx.store.insertArchive(rec);
       if (refKind === "kb") this.ctx.store.deleteKb(refId, uid);
       return ToolResult({ success: true, data: { archives: [{ id: rec.id, name: rec.name, kind: refKind, archived_at: rec.archived_at }], op } });
@@ -618,7 +694,8 @@ class ArchiveManageTool extends Tool {
         this.ctx.store.insertKb({ id: newId("kb"), owner_id: uid, key: arc.name, value: arc.content, source: "archive-restored", created_at: utcnow() });
       } else {
         const docTool = this.ctx.registry.get("doc.create");
-        docTool.execute({ title: arc.name, content: arc.content }, uid);
+        const res = docTool.execute({ title: arc.name, content: arc.content }, uid);
+        if (!res.success) return ToolResult({ success: false, error: "فشلت إعادة إنشاء المستند: " + res.error });
       }
       this.ctx.store.deleteArchive(arc.id, uid);
       return ToolResult({ success: true, data: { archives: [{ restored: arc.name, kind: arc.kind }], op } });
@@ -649,7 +726,7 @@ class IntegrationHealthTool extends Tool {
       web_push: this.ctx.push && this.ctx.push.ready ? "متصل (VAPID)" : "غير متصل",
       agents_db: "متصل (node:sqlite)",
       yijeeb_readonly: this.ctx.yijeeb && this.ctx.yijeeb.db ? "متصل (readonly)" : "غير متاح",
-      exports_dir: this.ctx.store.exportDir,
+      exports_dir: "متاح على الخادم", // لا مسار خادمي يُكشف للعميل
       outbound_apis: "مُعطَّل بالتصميم — لا مكالمات خارجية في v1",
     };
     return ToolResult({ success: true, data: { services } });
@@ -667,10 +744,13 @@ class AuditQueryTool extends Tool {
     permission: "audit.read", requires_approval: false,
     input_schema: { limit: "number?" }, result_display: ["events", "integrity"],
   });
-  execute(args) {
-    const limit = Math.min(Number(args.limit) || 12, 50);
+  execute(args, actorId) {
+    const limit = Math.max(1, Math.min(Number(args.limit) || 12, 50));
+    // إصلاح خصوصية: عرض سجل المستخدم نفسه فقط — الذيل العالمي كان يكشف نشاط الآخرين
+    // (ملخصات موافقات تحتوي نصوص ذاكرة/إشعارات ومعرفات تنفيذهم)
+    const events = this.ctx.ledger.tailForUser(String(actorId), limit);
     const integrity = this.ctx.ledger.verifyIntegrity();
-    return ToolResult({ success: true, data: { events: this.ctx.ledger.tail(limit), integrity } });
+    return ToolResult({ success: true, data: { events, integrity, scope: "user" } });
   }
   probe(_a, _u, result) {
     if (!result.success) return [];
@@ -685,9 +765,11 @@ class VerifyHistoryTool extends Tool {
     permission: "verify.execute", requires_approval: false,
     input_schema: { job_id: "string" }, result_display: ["record"],
   });
-  execute(args) {
+  execute(args, actorId) {
     const rec = this.ctx.engine.getRecord(String(args.job_id || ""));
-    if (!rec) return ToolResult({ success: false, error: "سجل تنفيذ غير معروف" });
+    // إصلاح ملكية: سجل تنفيذ المستخدم الآخر لا يُقرأ — كان أي مستخدم يملك job_id
+    // (ومعرفات الوظائف تظهر في سجل التدقيق العالمي) يستطيع قراءة نتيجة تنفيذ غيره
+    if (!rec || rec.user_id !== String(actorId)) return ToolResult({ success: false, error: "سجل تنفيذ غير معروف" });
     return ToolResult({
       success: true,
       data: { record: { job_id: rec.job_id, status: rec.status, tool: rec.action.tool, verified: rec.verified, evidence: rec.tool_result ? rec.tool_result.evidence : [] } },
@@ -720,7 +802,7 @@ class MemoryManageTool extends Tool {
   contract = ToolContract({
     name: "memory.manage", description: "تذكر/استرجاع/نسيان ذاكرات شخصية معزولة بكل مستخدم",
     permission: "memory.manage", requires_approval: false,
-    input_schema: { op: "remember|recall|forget|preference", content: "string?", memory_id: "string?", kind: "string?" },
+    input_schema: { op: "remember|recall|forget|preference", content: "string?", memory_id: "string?", kinds: "array?" },
     result_display: ["memories"],
   });
   execute(args, actorId) {
@@ -738,7 +820,8 @@ class MemoryManageTool extends Tool {
       return ok ? ToolResult({ success: true, data: { memories: [{ forgotten: args.memory_id }], op } })
         : ToolResult({ success: false, error: "ذاكرة غير معروفة أو ليست ملكك" });
     }
-    const rows = this.ctx.memory.recall(uid, { kinds: args.kinds || null, limit: 50 });
+    const kinds = Array.isArray(args.kinds) ? args.kinds : (args.kind ? [String(args.kind)] : null);
+    const rows = this.ctx.memory.recall(uid, { kinds, limit: 50 });
     return ToolResult({ success: true, data: { op, memories: rows.map((r) => ({ id: r.id, kind: r.kind, content: r.content, permanent: !!r.permanent })) } });
   }
   probe(action, actorId, result) {

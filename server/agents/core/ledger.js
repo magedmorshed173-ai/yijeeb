@@ -37,11 +37,12 @@ class AuditLedger {
   append(kind, actor, payload = {}) {
     const seq = this.store.nextLedgerSeq();
     const ts = utcnow();
-    const evHash = this._computeHash(seq, kind, actor, ts, payload, this._prevHash);
-    this.store.insertLedgerEvent(seq, kind, actor, ts, payload, this._prevHash, evHash);
+    const prev = this._prevHash;
+    const evHash = this._computeHash(seq, kind, actor, ts, payload, prev);
+    this.store.insertLedgerEvent(seq, kind, actor, ts, payload, prev, evHash);
     this._prevHash = evHash;
     if (seq % this.ANCHOR_EVERY === 0) this._sealAnchor(seq, evHash);
-    return { seq, kind, actor, ts, payload, prev_hash: this._prevHash, hash: evHash };
+    return { seq, kind, actor, ts, payload, prev_hash: prev, hash: evHash };
   }
 
   _sealAnchor(seq, chainHash) {
@@ -70,6 +71,11 @@ class AuditLedger {
 
   tail(limit = 12) {
     return this.store.ledgerTail(limit);
+  }
+
+  // عرض سجل التدقيق الخاص بمستخدم بعينه فقط — لا يكشف نشاط الآخرين
+  tailForUser(actor, limit = 12) {
+    return this.store.ledgerTailByActor(String(actor), limit);
   }
 }
 

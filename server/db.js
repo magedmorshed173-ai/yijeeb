@@ -15,10 +15,16 @@ if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
 
 const dbPath = path.join(DATA_DIR, "yijeeb.db");
 const db = new DatabaseSync(dbPath);
+// صلاحية ملف القاعدة: بيانات المستخدمين لا تُقرأ لكل مستخدمي النظام
+try { fs.chmodSync(dbPath, 0o600); } catch { /* بعض الأنظمة */ }
 
 db.exec("PRAGMA journal_mode = WAL");
 db.exec("PRAGMA synchronous = NORMAL");
 db.exec("PRAGMA foreign_keys = ON");
+// ملفات WAL/SHM تحمل بيانات أيضًا — نفس صلاحية الملف الرئيسي
+for (const suffix of ["-wal", "-shm"]) {
+  try { fs.chmodSync(dbPath + suffix, 0o600); } catch { /* قد لا يكون موجودًا */ }
+}
 
 // ===== المخطط =====
 db.exec(`
@@ -235,6 +241,8 @@ const stmts = {
     ON CONFLICT(token) DO UPDATE SET user_id = excluded.user_id, updated_at = excluded.updated_at
   `),
   deleteDeviceToken: db.prepare(`DELETE FROM device_tokens WHERE token = ?`),
+  // حذف الاشتراك لمالكه فقط — يمنع حذف اشتراك دفع مستخدم آخر
+  deleteDeviceTokenForUser: db.prepare(`DELETE FROM device_tokens WHERE token = ? AND user_id = ?`),
   userTokens: db.prepare(`SELECT token FROM device_tokens WHERE user_id = ?`),
   bumpTokenVersion: db.prepare(`UPDATE users SET token_version = token_version + 1 WHERE id = ?`),
 };

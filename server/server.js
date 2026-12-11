@@ -125,11 +125,15 @@ app.get("/api/conversations", authRequired, (req, res) => {
 app.post("/api/conversations", authRequired, (req, res) => {
   const { type, name, members } = req.body || {};
   if (!["dm", "group", "channel"].includes(type)) return res.status(400).json({ error: "bad type" });
+  // إصلاح: تحقق من شكل قائمة الأعضاء — كانت أي قيمة تُكرَّر حرفًا حرفًا
+  const memberList = Array.isArray(members)
+    ? members.filter((u) => typeof u === "string" && u).slice(0, 50)
+    : [];
 
   const info = stmts.insertConv.run(type, name || null, req.user.id, Date.now());
   const cid = info.lastInsertRowid;
   stmts.addMember.run(cid, req.user.id, "owner", Date.now());
-  for (const uname of (members || [])) {
+  for (const uname of memberList) {
     const u = stmts.findUserByUsername.get(uname);
     if (u) stmts.addMember.run(cid, u.id, "member", Date.now());
   }
@@ -166,7 +170,11 @@ app.delete("/api/conversations/:id/members/:userId", authRequired, (req, res) =>
   const role = stmts.memberRole.get(req.params.id, req.user.id);
   if (!role || !["owner", "admin"].includes(role.role)) return res.status(403).json({ error: "not allowed" });
   const targetId = Number(req.params.userId);
+  if (!Number.isInteger(targetId) || targetId <= 0) return res.status(400).json({ error: "bad user id" });
   if (targetId === req.user.id) return res.status(400).json({ error: "cannot remove self" });
+  // إصلاح: مالك المحادثة لا يُزيل من عضويتها — كان مدير آخر يستطيع تجريد المنشئ من الوصول
+  const conv = stmts.convById.get(req.params.id);
+  if (conv && conv.owner_id === targetId) return res.status(403).json({ error: "owner cannot be removed" });
   stmts.removeMember.run(req.params.id, targetId);
   stmts.deleteGroupKeyForUser.run(req.params.id, targetId);
   io.to("conv:" + req.params.id).emit("member:removed", { userId: targetId });
@@ -261,13 +269,17 @@ app.post("/api/push/subscribe", authRequired, (req, res) => {
   if (!subscription || typeof subscription.endpoint !== "string") {
     return res.status(400).json({ error: "invalid subscription" });
   }
+  // حد حجم الاشتراك — منع تخزين سلسلة JSON ضخمة في القاعدة
+  if (JSON.stringify(subscription).length > 8000) return res.status(400).json({ error: "subscription too large" });
   push.registerSubscription(req.user.id, subscription);
   res.json({ ok: true });
 });
 
 app.post("/api/push/unsubscribe", authRequired, (req, res) => {
   const { subscription } = req.body || {};
-  if (subscription) push.unregisterSubscription(subscription);
+  // إصلاح: الإلغاء مقيد بمالك الاشتراك — كان أي مستخدم يملك JSON الاشتراك
+  // يستطيع حذف اشتراك دفع مستخدم آخر
+  if (subscription) push.unregisterSubscription(subscription, req.user.id);
   res.json({ ok: true });
 });
 
@@ -421,11 +433,15 @@ io.on("connection", (socket) => {
     }
     for (const m of members) {
       if (onlineUserIds.has(m.user_id)) continue;
-      push.sendToUser(m.user_id, {
-        title: socket.user.username,
-        body: saved.type === "text" ? "أرسل رسالة جديدة" : "أرسل مرفقًا",
-        data: { conversationId: String(conversationId), messageId: String(saved.id) },
-      });
+      // الدفع اختياري — فشله لا يُسقط حلقة الرسائل ولا ينتج وعدًا غير معالج
+      try {
+        const p = push.sendToUser(m.user_id, {
+          title: socket.user.username,
+          body: saved.type === "text" ? "أرسل رسالة جديدة" : "أرسل مرفقًا",
+          data: { conversationId: String(conversationId), messageId: String(saved.id) },
+        });
+        if (p && p.catch) p.catch(() => {});
+      } catch { /* الدفع اختياري */ }
     }
   });
 
@@ -465,6 +481,10 @@ io.on("connection", (socket) => {
   socket.on("read", ({ conversationId, messageId }) => {
     // إصلاح N-01 (مراجعة v2.0): فحص العضوية — لا أحداث قراءة في غرف أجنبية
     if (!stmts.isMember.get(conversationId, uid)) return;
+    // إصلاح: لا يقبل معرّف رسالة اعتباطيًا — كان يمكن رفع last_read_id إلى رقم خيالي
+    if (!Number.isInteger(messageId) || messageId < 0) return;
+    const max = stmts.lastMsgId.get(conversationId);
+    if (!max || !max.m || messageId > max.m) return;
     db.prepare("UPDATE conversation_members SET last_read_id = ? WHERE conversation_id = ? AND user_id = ?")
       .run(messageId, conversationId, uid);
     socket.to("conv:" + conversationId).emit("read", { conversationId, userId: uid, messageId });
@@ -499,17 +519,22 @@ io.on("connection", (socket) => {
   });
 
   socket.on("call:reject", ({ to }) => {
-    if (activeCalls.get(uid) === to) clearCall(uid, to);
+    // إصلاح: لا إذاع أحداث مكالمة لمستخدم بلا مكالمة قائمة معه — كان أي مصادق
+    // يستطيع إرسال "رفض/انتهاء/إلغاء" وهمي لأي مستخدم آخر بلا علاقة
+    if (activeCalls.get(uid) !== to) return;
+    clearCall(uid, to);
     emitToUser(to, "call:rejected", { from: uid });
   });
 
   socket.on("call:end", ({ to }) => {
-    if (activeCalls.get(uid) === to) clearCall(uid, to);
+    if (activeCalls.get(uid) !== to) return;
+    clearCall(uid, to);
     emitToUser(to, "call:ended", { from: uid });
   });
 
   socket.on("call:cancel", ({ to }) => {
-    if (activeCalls.get(uid) === to) clearCall(uid, to);
+    if (activeCalls.get(uid) !== to) return;
+    clearCall(uid, to);
     emitToUser(to, "call:cancelled", { from: uid });
   });
 

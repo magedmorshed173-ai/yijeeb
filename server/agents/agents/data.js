@@ -16,9 +16,9 @@ class DataAgent extends Agent {
     const m = package_.request.message;
     let dataset = "overview";
     if (/(يومي|كل يوم|daily|رسائل يوم)/i.test(m)) dataset = "messages_daily";
-    else if (/(المستخدمين|أحدث المستخدمين|users)/i.test(m)) dataset = "users_recent";
+    // إصلاح خصوصية: أُزيلت مجموعة «أحدث المستخدمين» — كانت تكشف أسماء كل المستخدمين
     return AgentOutput(this.name,
-      "سأستعلم بقائمة بيضاء مقفلة (عدود وأسماء وأزمنة فقط — اتصال readonly ولا عمود مشفر في الناتج، والمدقق يفحص ذلك تلقائيًا).", [
+      "سأستعلم بقائمة بيضاء مقفلة (عدود وأزمنة من محادثاتك فقط — اتصال readonly ولا عمود مشفر في الناتج، والمدقق يفحص ذلك تلقائيًا).", [
       ProposedAction({ tool: "data.query", args: { dataset }, summary: "استعلام «" + dataset + "»" }),
     ]);
   }

@@ -7,6 +7,8 @@
 const { newId, utcnow, ExecutionRecord, ToolResult, ApprovalRequest, ApprovalDecision } = require("./models");
 
 const APPROVAL_TTL_MS = 5 * 60 * 1000; // تنتهي الموافقة تلقائيًا بعد 5 دقائق — نفس سياسة بطاقة العميل
+const MAX_PENDING_APPROVALS = 20;     // حد الموافقات المعلقة لكل مستخدم — يمنع إغراق المخزن
+const MAX_FINAL_RESULTS = 500;        // حد سجلات التنفيذ في الذاكرة — يمنع تسرب ذاكرة عبر الوقت
 
 class ExecutionEngine {
   constructor({ registry, guard, verifier, ledger, store, users }) {
@@ -19,8 +21,18 @@ class ExecutionEngine {
     this.finalResults = new Map();   // job_id → ExecutionRecord (سجل الجلسة الحية)
   }
 
+  _remember(rec) {
+    this.finalResults.set(rec.job_id, rec);
+    while (this.finalResults.size > MAX_FINAL_RESULTS) {
+      const oldest = this.finalResults.keys().next().value;
+      this.finalResults.delete(oldest);
+    }
+  }
+
   /* -------------------------- الموافقات -------------------------- */
   registerApproval(action, userId) {
+    // حد الموافقات المعلقة لكل مستخدم — إغراق طلبات الموافقة هجوم حجب خدمة
+    if (this.store.countPendingApprovals(String(userId)) >= MAX_PENDING_APPROVALS) return null;
     const appr = ApprovalRequest({
       approval_id: newId("appr"),
       action, user_id: String(userId),
@@ -91,7 +103,7 @@ class ExecutionEngine {
       job_id, user_id: userId, action, status: "rejected",
       tool_result: ToolResult({ success: false, error }), approval_id: approvalId,
     });
-    this.finalResults.set(job_id, rec);
+    this._remember(rec);
     this.ledger.append("execution.done", userId, {
       job_id, tool: action.tool, status: "rejected", reason: error,
     });
@@ -143,7 +155,7 @@ class ExecutionEngine {
       job_id, user_id: String(actorId), action, status,
       tool_result: result, verified: verdict, approval_id: approvalId,
     });
-    this.finalResults.set(job_id, rec);
+    this._remember(rec);
     this.ledger.append("execution.done", String(actorId), { job_id, tool: action.tool, status });
     this.ledger.append("verification.done", "verifier", {
       job_id, valid: verdict.valid, checks: verdict.checks.length, reasons: verdict.reasons.length,

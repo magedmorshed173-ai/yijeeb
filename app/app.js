@@ -128,23 +128,45 @@ $("auth-form").addEventListener("submit", async (e) => {
   localStorage.setItem("yijeeb_locale", state.locale);
   applyI18n(state.locale);
   try {
-    const kp = await YijCrypto.genKeypair();
-    state.myKeys = kp;
-    await idbPut("myKeypair", kp);
-    const path = state.mode === "login" ? "/api/auth/login" : "/api/auth/register";
+    // إصلاح حرج: كان المفتاح يُولَّد ويُستبدل محليًا عند كل دخول قبل التحقق من كلمة المرور —
+    // فيفقد المستخدم العائد مفتاحه الخاص (المطابق للمفتاح العام على الخادم) ولا يستطيع
+    // فك رسائله القديمة ولا يستطيع الآخرون فك رسائله الجديدة. الآن: المفتاح يُولَّد للتسجيل فقط،
+    // والدخول يحمّل المفتاح المحلي؛ إن غاب أو اختلف عن المفتاح العام للخادم يُطلب
+    // الاستعادة برمز الاستعادة (أو تدوير المفتاح بكلمة المرور).
+    const isRegister = state.mode === "register";
+    let kp = null;
+    if (isRegister) {
+      // يُولَّد في الذاكرة فقط — لا يُكتب محليًا قبل نجاح التسجيل (حتى لا يُستبدل
+      // مفتاح حساب آخر على المتصفح نفسه عند فشل الاسم المحجوز)
+      kp = await YijCrypto.genKeypair();
+    }
+    const path = isRegister ? "/api/auth/register" : "/api/auth/login";
     const body = { username: $("username").value.trim(), password: $("password").value };
-    if (state.mode === "register") { body.publicKey = kp.publicKey; body.locale = state.locale; }
+    if (isRegister) { body.publicKey = kp.publicKey; body.locale = state.locale; }
     const data = await api(path, { method: "POST", body: JSON.stringify(body) });
     state.token = data.token;
     state.user = data.user;
     localStorage.setItem("yijeeb_token", data.token);
-    if (state.mode === "register") {
+    if (isRegister) {
+      state.myKeys = kp;
+      await idbPut("myKeypair", kp);
       const code = YijCrypto.generateRecoveryCode();
       const backup = await YijCrypto.createKeyBackup(code, kp);
       await api("/api/auth/key-backup", { method: "POST", body: JSON.stringify(backup) });
       showRecoveryCode(code);
-    } else if (!state.myKeys) {
-      await promptRestore();
+    } else {
+      const local = await idbGet("myKeypair");
+      const serverPk = data.user && data.user.public_key;
+      if (!local || !serverPk || local.publicKey !== serverPk) {
+        const restored = await promptRestore(serverPk);
+        if (!restored || !state.myKeys || !serverPk || state.myKeys.publicKey !== serverPk) {
+          localStorage.removeItem("yijeeb_token");
+          state.token = null;
+          throw new Error(t("restoreFail"));
+        }
+      } else {
+        state.myKeys = local;
+      }
     }
     await enterApp();
   } catch (err) {
@@ -168,26 +190,39 @@ function showRecoveryCode(code) {
   $("confirm-recovery").onclick = () => $("recovery-modal").classList.add("hidden");
 }
 
-async function promptRestore() {
+async function promptRestore(serverPublicKey) {
   const code = prompt(t("restoreQ"));
-  if (!code) {
-    // إصلاح N-04 (مراجعة v2.0): توليد مفتاح جديد = تبديل هوية E2EE — يتطلب تأكيد
-    // كلمة المرور على الخادم، ويرفع token_version فيُطلب إعادة الدخول بعد الدوران
-    const pw = prompt(t("keyRotateConfirm"));
-    if (!pw) return;
-    const kp = await YijCrypto.genKeypair();
+  if (code) {
+    try {
+      const backup = await api("/api/auth/key-backup");
+      const keys = await YijCrypto.restoreFromBackup(code.trim(), backup);
+      // إصلاح: التحقق من أن المفتاح المستعاد يطابق المفتاح العام على الخادم —
+      // رمز صحيح لكن لمفتاح آخر كان سيدخل التطبيق بمفتاح لا يفك شيئًا
+      if (serverPublicKey && keys.publicKey !== serverPublicKey) {
+        alert(t("restoreFail"));
+        return false;
+      }
+      state.myKeys = keys;
+      await idbPut("myKeypair", keys);
+      return true;
+    } catch { alert(t("restoreFail")); return false; }
+  }
+  // إصلاح N-04 (مراجعة v2.0): توليد مفتاح جديد = تبديل هوية E2EE — يتطلب تأكيد
+  // كلمة المرور على الخادم، ويرفع token_version فيُطلب إعادة الدخول بعد الدوران
+  const pw = prompt(t("keyRotateConfirm"));
+  if (!pw) return false;
+  const kp = await YijCrypto.genKeypair();
+  const r = await api("/api/auth/update-public-key", { method: "POST", body: JSON.stringify({ publicKey: kp.publicKey, oldPassword: pw }) }).catch(() => null);
+  if (r && r.ok) {
+    // لا نستبدل المفتاح المحلي إلا بعد نجاح تدوير المفتاح على الخادم
     state.myKeys = kp;
     await idbPut("myKeypair", kp);
-    const r = await api("/api/auth/update-public-key", { method: "POST", body: JSON.stringify({ publicKey: kp.publicKey, oldPassword: pw }) }).catch(() => null);
-    if (r && r.ok) { alert(t("passRelogin")); setTimeout(() => leaveApp(), 1200); }
-    return;
+    alert(t("passRelogin"));
+    setTimeout(() => leaveApp(), 1200);
+    return false; // سيُطلب تسجيل الدخول مجددًا بعد إبطال الجلسة
   }
-  try {
-    const backup = await api("/api/auth/key-backup");
-    const keys = await YijCrypto.restoreFromBackup(code.trim(), backup);
-    state.myKeys = keys;
-    await idbPut("myKeypair", keys);
-  } catch { alert(t("restoreFail")); }
+  alert(t("restoreFail"));
+  return false;
 }
 
 // ===== APP =====
@@ -262,8 +297,12 @@ function connectSocket() {
 
   state.socket.on("read", ({ conversationId, userId, messageId }) => {
     if (state.activeConv?.id !== conversationId || userId === state.user.id) return;
-    document.querySelectorAll("#messages .msg.mine small").forEach((s) => {
-      if (!s.textContent.includes("✓✓")) s.textContent += " ✓✓";
+    // إصلاح: تعليم مقروء حتى آخر رسالة يحددها الحدث فقط — كان يعلّم كل رسائل المرسل
+    document.querySelectorAll("#messages .msg.mine").forEach((msg) => {
+      const mid = Number(msg.dataset.mid);
+      if (!mid || mid > messageId) return;
+      const s = msg.querySelector("small");
+      if (s && !s.textContent.includes("✓✓")) s.textContent += " ✓✓";
     });
   });
 
@@ -1140,8 +1179,20 @@ $("logout").addEventListener("click", leaveApp);
     const { user } = await api("/api/auth/me");
     state.user = user;
     state.myKeys = await idbGet("myKeypair");
+    // إصلاح: مفتاح محلي لا يطابق المفتاح العام للخادم (تدوير من جهاز آخر/جلسة قديمة)
+    // لا يصلح لفك الرسائل — نطلب الاستعادة بدل دخول صامت بمفتاح مكسور
+    if (state.myKeys && user.public_key && state.myKeys.publicKey !== user.public_key) {
+      const restored = await promptRestore(user.public_key);
+      if (!restored || !state.myKeys || state.myKeys.publicKey !== user.public_key) return;
+    }
     if (state.myKeys) await enterApp();
-  } catch { localStorage.removeItem("yijeeb_token"); }
+  } catch (err) {
+    // إصلاح: لا يُحذف الرمز إلا عند انتهاء الجلسة فعليًا — كان خطأ شبكة عابرًا
+    // (خادم مغلق/انقطاع) يخرج المستخدم من حسابه ويبدد جلسته
+    const msg = String(err && err.message || "");
+    if (/unauthorized|HTTP 401/i.test(msg)) localStorage.removeItem("yijeeb_token");
+    else $("auth-error").textContent = t("connErr");
+  }
 })();
 
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});

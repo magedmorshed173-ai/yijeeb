@@ -22,6 +22,8 @@ function init() {
     try {
       keys = webpush.generateVAPIDKeys();
       fs.writeFileSync(keyFile, JSON.stringify(keys), "utf8");
+      // صلاحية الملف: المفتاح الخاص يجب ألا يكون مقروءًا لكل المستخدمين
+      try { fs.chmodSync(keyFile, 0o600); } catch { /* بعض الأنظمة */ }
       console.log("[push] generated new VAPID keys →", keyFile);
     } catch (e) {
       console.error("[push] key generation failed:", e.message);
@@ -48,10 +50,16 @@ function vapidPublicKey() { return VAPID_PUBLIC; }
 function registerSubscription(userId, subscription) {
   const now = Date.now();
   const json = JSON.stringify(subscription);
+  if (json.length > 8000) return false; // حد الحجم — منع تخزين سلاسل ضخمة
   stmts.upsertDeviceToken.run(json, userId, "web", now, now);
+  return true;
 }
-function unregisterSubscription(subscription) {
-  try { stmts.deleteDeviceToken.run(JSON.stringify(subscription)); } catch {}
+function unregisterSubscription(subscription, userId = null) {
+  try {
+    // إصلاح: حذف الاشتراك مقيد بمالكه — لا حذف اشتراك مستخدم آخر
+    if (userId != null) stmts.deleteDeviceTokenForUser.run(JSON.stringify(subscription), String(userId));
+    else stmts.deleteDeviceToken.run(JSON.stringify(subscription));
+  } catch {}
 }
 
 async function sendToUser(userId, { title, body, data = {} }) {
@@ -70,4 +78,7 @@ async function sendToUser(userId, { title, body, data = {} }) {
   }
 }
 
-module.exports = { init, vapidPublicKey, registerSubscription, unregisterSubscription, sendToUser };
+module.exports = {
+  init, vapidPublicKey, registerSubscription, unregisterSubscription, sendToUser,
+  get ready() { return ready; },
+};
