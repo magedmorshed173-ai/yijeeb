@@ -62,9 +62,9 @@ const A = (uid, msg) => orchestrator.handle(AssistantRequest({ user_id: uid, mes
 test.after(() => { rt.stop(); try { fs.rmSync(TMP, { recursive: true, force: true }); } catch { /* ويندوز */ } });
 
 /* ============ 1) البنية والتوجيه ============ */
-test("البنية: 21 وكيلًا و23 أداة وحدث إقلاع في السجل", () => {
-  assert.equal(Object.keys(orchestrator.agents).length, 21);
-  assert.equal(registry.names().length, 23);
+test("البنية: 22 وكيلًا و24 أداة وحدث إقلاع في السجل", () => {
+  assert.equal(Object.keys(orchestrator.agents).length, 22);
+  assert.equal(registry.names().length, 24);
   assert.ok(ledger.tail(1)[0].kind === "system.boot");
 });
 
@@ -87,6 +87,9 @@ test("التوجيه الحتمي بالأولويات", () => {
   // إصلاحات v3.0 لحواجز الابتلاع
   assert.deepEqual(router.route("احفظ ملف: ملاحظات الاجتماع"), ["document", "research"]); // لا تُبتلع للذاكرة
   assert.deepEqual(router.route("أرسل تقرير المبيعات لأحمد"), ["communication"]); // لا يُبتلع للتقارير
+  // الجدولة قبل المهام: «جدول مهمة» جدولة لا إنشاء فوري
+  assert.deepEqual(router.route("جدول مهمة: مراجعة الأرشيف بعد ساعة"), ["scheduling"]);
+  assert.deepEqual(router.route("جدولاتي"), ["scheduling"]);
   assert.deepEqual(router.route("مرحبا"), []); // إرشاد
 });
 
@@ -578,4 +581,63 @@ test("v3: حد معدل agent:run يحمي الخادم من الإغراق", ()
   for (let i = 0; i < 25; i++) handlers["agent:run"]({ text: "مرحبا" });
   const rl = emitted.find((x) => x.ev === "agent:reply" && String(x.pl && x.pl.reply).includes("كثير من طلبات"));
   assert.ok(rl);
+});
+
+/* ============ 21) وكيل الجدولة (P1-4) ============ */
+test("scheduling: بوابة العقد تفرض الموافقة على الجدولة", () => {
+  const r = A(22, "جدول مهمة: مراجعة بوابة الجدولة بعد دقيقتين");
+  assert.equal(r.agent, "scheduling");
+  assert.equal(r.pending_approvals.length, 1);
+  const appr = r.pending_approvals[0];
+  assert.equal(appr.action.tool, "schedule.manage");
+  assert.ok(appr.action.args.at_ms > Date.now());
+  // تنفيذ مباشر بلا موافقة → رفض حتمي
+  const rec = engine.execute({ tool: "schedule.manage", args: appr.action.args }, "22");
+  assert.equal(rec.status, "rejected");
+  assert.ok(rec.tool_result.error.includes("موافقة"));
+});
+
+test("scheduling: موافقة → تخزين دائم → استحقاق → تنفيذ عبر المحرك (مهمة تُنشأ فعلًا)", () => {
+  const r = A(22, "جدول مهمة: تدفق الجدولة الكامل بعد دقيقتين");
+  const appr = r.pending_approvals[0];
+  assert.ok(engine.decideApproval({ approval_id: appr.approval_id, decision: "approved", decided_by: "33" }).ok === false);
+  assert.equal(engine.decideApproval({ approval_id: appr.approval_id, decision: "approved", decided_by: "22" }).ok, true);
+  const rec = orchestrator.executeApproved(appr.approval_id, "22");
+  assert.equal(rec.status, "verified"); // قراءة عكسية من المخزن
+  const schedId = rec.tool_result.data.schedules[0].id;
+  const stored = store.getSchedule(schedId, "22");
+  assert.ok(stored && stored.status === "pending");
+  assert.ok(JSON.parse(stored.action_json).tool === "task.create");
+  // محاكاة مرور الوقت ثم المسح
+  store.db.prepare("UPDATE schedules SET run_at = ? WHERE id = ?").run(Date.now() - 1000, schedId);
+  rt.sweep();
+  const row = store.getSchedule(schedId, "22");
+  assert.ok(["executed", "verified"].includes(row.status));
+  const tasks = store.listTasks("22", null, 200);
+  assert.ok(tasks.some((t) => t.title === "تدفق الجدولة الكامل"));
+});
+
+test("scheduling: الإجراءات غير المسموحة تُرفض من الأداة", () => {
+  const r = A(22, "جدول مهمة: تدفق القائمة البيضاء للجدولة بعد دقيقتين");
+  const appr = r.pending_approvals[0];
+  engine.decideApproval({ approval_id: appr.approval_id, decision: "approved", decided_by: "22" });
+  // نستبدل الإجراء الداخلي بأداة خارج القائمة البيضاء قبل التنفيذ — بوابة الأداة ترفض
+  const action = { ...appr.action, args: { ...appr.action.args, action: { tool: "audit.query", args: {} } } };
+  const rec = engine.execute(action, "22", appr.approval_id);
+  assert.equal(rec.status, "failed");
+  assert.ok(rec.tool_result.error.includes("غير مسموح للجدولة"));
+});
+
+test("scheduling: العرض والإلغاء معزولان بالمالك", () => {
+  const r = A(22, "جدول إشعار: مراجعة الجدولة بعد 10 دقائق");
+  const appr = r.pending_approvals[0];
+  engine.decideApproval({ approval_id: appr.approval_id, decision: "approved", decided_by: "22" });
+  const rec = orchestrator.executeApproved(appr.approval_id, "22");
+  const schedId = rec.tool_result.data.schedules[0].id;
+  // مستخدم آخر لا يلغي جدولة غيره
+  assert.equal(registry.get("schedule.manage").execute({ op: "cancel", schedule_id: schedId }, "11").success, false);
+  // المالك يلغي
+  assert.equal(registry.get("schedule.manage").execute({ op: "cancel", schedule_id: schedId }, "22").success, true);
+  const row = store.getSchedule(schedId, "22");
+  assert.equal(row.status, "cancelled");
 });

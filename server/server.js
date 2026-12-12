@@ -8,6 +8,7 @@ const { db, dbPath, stmts, saveMessage, getHistory, stats } = require("./db");
 const { router: authRouter, verifyToken, authRequired, sessionValid } = require("./auth");
 const security = require("./security");
 const push = require("./push");
+const metrics = require("./metrics");
 
 push.init();
 
@@ -22,6 +23,15 @@ const io = new Server(server, {
 
 app.set("trust proxy", 1);
 app.use(security.securityHeaders);
+// مراقبة HTTP — عدّادات فقط، لا محتوى
+app.use((req, res, next) => {
+  metrics.inc("http_requests");
+  res.on("finish", () => {
+    if (res.statusCode >= 500) metrics.inc("http_5xx");
+    else if (res.statusCode >= 400) metrics.inc("http_4xx");
+  });
+  next();
+});
 app.use(security.requireJson);
 app.use(express.json({ limit: "64kb" }));
 // إصلاح: لا تخزين عميق للواجهة — إعادة تحقق عبر ETag (304 للملفات دون تغيير).
@@ -63,6 +73,29 @@ app.get("/api/stats", (req, res) => {
   const key = req.query.key;
   if (!process.env.STATS_KEY || key !== process.env.STATS_KEY) return res.status(403).json({ error: "forbidden" });
   res.json(stats());
+});
+
+// ===== مراقبة التشغيل (P1-5) — عدّادات مجهولة الهوية =====
+app.get("/metrics", (req, res) => {
+  const key = req.query.key;
+  if (!process.env.METRICS_KEY || key !== process.env.METRICS_KEY) return res.status(403).json({ error: "forbidden" });
+  res.json(metrics.snapshot());
+});
+
+// ===== إعدادات WebRTC (إصلاح L-10) — TURN/STUN من البيئة بدل خدمات عامة ثابتة =====
+app.get("/api/rtc/config", authRequired, (req, res) => {
+  const stun = (process.env.RTC_STUN || "stun:stun.cloudflare.com:3478")
+    .split(",").map((s) => s.trim()).filter(Boolean);
+  const iceServers = [{ urls: stun }];
+  const turn = (process.env.RTC_TURN || "").split(",").map((s) => s.trim()).filter(Boolean);
+  if (turn.length && process.env.RTC_TURN_USERNAME && process.env.RTC_TURN_CREDENTIAL) {
+    iceServers.push({
+      urls: turn,
+      username: process.env.RTC_TURN_USERNAME,
+      credential: process.env.RTC_TURN_CREDENTIAL,
+    });
+  }
+  res.json({ iceServers });
 });
 
 // ===== المرفقات =====
@@ -269,18 +302,36 @@ app.get("/api/conversations/:id/key-state", authRequired, (req, res) => {
 
 // ===== Stories =====
 app.post("/api/stories", authRequired, (req, res) => {
-  const { ciphertext, iv, type } = req.body || {};
+  const { ciphertext, iv, type, wrapped } = req.body || {};
   if (!ciphertext || !iv) return res.status(400).json({ error: "missing" });
   // إصلاح N-07 (مراجعة v2.0): قائمة بيضاء لأنواع القصص
   const storyType = ["text", "image", "voice"].includes(type) ? type : "text";
+  // H-04 الجذري: قصة بلا مفاتيح مغلّفة = غير قابلة للقراءة لأي أحد — تُرفض
+  if (!Array.isArray(wrapped) || !wrapped.length) {
+    return res.status(400).json({ error: "wrapped keys required (author + audience)" });
+  }
+  // الجمهور المسموح: المؤلف + من يشاركه محادثة — لا مفتاح لخارج الدائرة
+  const viewers = new Set([req.user.id, ...stmts.storyViewers.all(req.user.id).map((r) => r.uid)]);
+  const keys = [];
+  for (const w of wrapped.slice(0, 50)) {
+    const uid = Number(w && w.userId);
+    if (!Number.isInteger(uid) || !viewers.has(uid)) continue;
+    if (typeof w.wrapped_key !== "string" || !w.wrapped_key || w.wrapped_key.length > 600) continue;
+    if (typeof w.iv !== "string" || !w.iv || w.iv.length > 100) continue;
+    keys.push({ userId: uid, wrapped_key: w.wrapped_key, iv: w.iv });
+  }
+  if (!keys.length) return res.status(400).json({ error: "no valid wrapped keys in audience" });
+
   const now = Date.now();
   const info = stmts.insertStory.run(req.user.id, ciphertext, iv, storyType, now, now + 24 * 3600 * 1000);
-  res.json({ id: info.lastInsertRowid });
+  const sid = info.lastInsertRowid;
+  for (const k of keys) stmts.insertStoryKey.run(sid, k.userId, k.wrapped_key, k.iv);
+  res.json({ id: sid, audience: keys.length });
 });
 
 app.get("/api/stories", authRequired, (req, res) => {
-  // إصلاح H-04: لا قائمة عالمية — القصص تُعرض لصاحبها ولمن يشاركه محادثة فقط
-  res.json({ stories: stmts.listStories.all(Date.now(), req.user.id, req.user.id) });
+  // H-04 الجذري: لا قصة بلا مفتاح مغلق لصاحب الطلب — والمفتاح نفسه فقط لصاحبه
+  res.json({ stories: stmts.listStories.all(req.user.id, Date.now()) });
 });
 
 // ===== Push (Web Push / VAPID) =====
@@ -389,6 +440,7 @@ function checkCallRate(socket) {
 
 io.on("connection", (socket) => {
   const uid = socket.user.id;
+  metrics.inc("ws_connections");
   if (agentsRuntime) agentsRuntime.attach(socket); // أحداث الوكلاء: agent:run / agent:decide / agent:approvals
   if (!presence.has(uid)) presence.set(uid, new Set());
   presence.get(uid).add(socket.id);
@@ -441,6 +493,7 @@ io.on("connection", (socket) => {
       ciphertext, iv, ephemeralTtl: ephemeral_ttl || 0,
       time: Date.now(), keyVersion: key_version || 1, attachmentId,
     });
+    metrics.inc("messages");
     saved.senderName = socket.user.username;
     io.to("conv:" + conversationId).emit("message", saved);
 

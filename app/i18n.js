@@ -30,7 +30,7 @@ window.I18N = {
     search: "ابحث في الرسائل...",
     noResults: "لا نتائج",
     membersCount: (n) => n + " عضو",
-    stories: "ستوريات (24 ساعة)", post: "نشر", close: "إغلاق",
+    stories: "ستوريات (24 ساعة)", storiesHint: "مرئية لمن يشاركك محادثة — مشفرة لكل مستلم.", post: "نشر", close: "إغلاق",
     storyPlaceholder: "بماذا تريد أن تجيب؟",
     settings: "الإعدادات", theme: "المظهر", dark: "داكن", light: "فاتح",
     changePass: "تغيير كلمة المرور", oldPass: "القديمة", newPass: "الجديدة",
@@ -121,7 +121,7 @@ window.I18N = {
     safetyScanning: "وجّه الكاميرا نحو رمز QR...", safetyScanFail: "تعذر مسح الرمز — أدخل المفتاح يدويًا.",
     qrUnsupported: "المتصفح لا يدعم مسح QR — أدخل المفتاح يدويًا.",
     agtName: "وكلاء يجيب الخادميون", agtPh: "اطلب من الوكلاء… مهام، خطط، تذكيرات، تصدير",
-    agtHello: "أهلًا! أنت الآن مع وكلاء يجيب الخادميين — 21 وكيلًا محاكمًا يعملون على الخادم: كل إجراء يمر بسياسة حتمية ثم موافقتك ثم تحقق مستقل وسجل تدقيق متسلسل.",
+    agtHello: "أهلًا! أنت الآن مع وكلاء يجيب الخادميين — 22 وكيلًا محاكمًا يعملون على الخادم: كل إجراء يمر بسياسة حتمية ثم موافقتك ثم تحقق مستقل وسجل تدقيق متسلسل.",
     agtHelp: "جرّب:\n• أنشئ مهمة: [عنوان] — المسؤول: [اسم] — الموعد: [يوم]\n• مهامي — عرض مهامك\n• أنجز المهمة: [عنوان]\n• خطط لـ [هدف] — خطة مرحلية\n• صدّر الذاكرة — تصدير JSON موقّع (بموافقتك)\n• ذكّرني بـ [أمر] بعد ساعة — تذكير خادمي دائم\n• إحصائيات · لوحة المعلومات · سجل التدقيق\n• ترجم: [نص] · أرشف [عنصر] · مسودة للمحادثة 3: نص\nالخصوصية: نص رسائلك المشفرة لا يراه الخادم أبدًا.",
     agtApprovalTitle: "إجراء يحتاج موافقتك", agtApprove: "موافقة", agtReject: "رفض",
     agtExpires: "تنتهي صلاحية الموافقة تلقائيًا بعد 5 دقائق",
@@ -134,6 +134,7 @@ window.I18N = {
     agtTimeout: "انتهى انتظار الرد — تأكد من اتصال الخادم وحاول مجددًا.",
     agtChipTasks: "مهامي", agtChipPlan: "خطة", agtChipStats: "إحصائيات", agtChipAudit: "التدقيق", agtChipHelp: "مساعدة",
     agtNoTasks: "لا مهام بعد — أنشئ واحدة: «أنشئ مهمة: …».",
+    agtSchedFired: "نُفّذت جدولة مستحقة"
   },
   en: {
     appName: "Yijeeb",
@@ -166,7 +167,7 @@ window.I18N = {
     search: "Search messages...",
     noResults: "No results",
     membersCount: (n) => n + " members",
-    stories: "Stories (24h)", post: "Post", close: "Close",
+    stories: "Stories (24h)", storiesHint: "Visible to people who share a chat with you — encrypted per recipient.", post: "Post", close: "Close",
     storyPlaceholder: "What do you want to answer with?",
     settings: "Settings", theme: "Theme", dark: "Dark", light: "Light",
     changePass: "Change password", oldPass: "Current", newPass: "New",
@@ -257,7 +258,7 @@ window.I18N = {
     safetyScanning: "Point the camera at the QR code...", safetyScanFail: "Could not scan — enter the key manually.",
     qrUnsupported: "This browser cannot scan QR — enter the key manually.",
     agtName: "Yijeeb server agents", agtPh: "Ask the agents… tasks, plans, reminders, export",
-    agtHello: "Hi! You are now talking to Yijeeb server agents — 21 governed agents: every action passes a deterministic policy gate, then your approval, then independent verification and a hash-chained audit ledger.",
+    agtHello: "Hi! You are now talking to Yijeeb server agents — 22 governed agents: every action passes a deterministic policy gate, then your approval, then independent verification and a hash-chained audit ledger.",
     agtHelp: "Try:\n• create task: [title] — assignee: [name] — due: [day]\n• my tasks — list your tasks\n• complete task: [title]\n• plan [goal] — phased plan\n• export memory — signed JSON export (needs approval)\n• remind me to [thing] in 1 hour — persistent server reminder\n• stats · dashboard · audit\n• translate: [text] · archive [item] · draft for chat 3: text\nPrivacy: the server never reads your encrypted messages.",
     agtApprovalTitle: "Action needs your approval", agtApprove: "Approve", agtReject: "Reject",
     agtExpires: "Approval expires automatically after 5 minutes",
@@ -270,6 +271,7 @@ window.I18N = {
     agtTimeout: "Timed out waiting for reply — check the server and retry.",
     agtChipTasks: "My tasks", agtChipPlan: "Plan", agtChipStats: "Stats", agtChipAudit: "Audit", agtChipHelp: "Help",
     agtNoTasks: "No tasks yet — create one: «create task: …».",
+    agtSchedFired: "Due schedule executed"
   },
   fr: {
     appName: "Yijeeb",
@@ -302,7 +304,7 @@ window.I18N = {
     search: "Rechercher...",
     noResults: "Aucun résultat",
     membersCount: (n) => n + " membres",
-    stories: "Stories (24h)", post: "Publier", close: "Fermer",
+    stories: "Stories (24h)", storiesHint: "Visibles par ceux qui partagent une discussion avec vous — chiffrées par destinataire.", post: "Publier", close: "Fermer",
     storyPlaceholder: "Avec quoi voulez-vous répondre ?",
     settings: "Paramètres", theme: "Thème", dark: "Sombre", light: "Clair",
     changePass: "Changer le mot de passe", oldPass: "Actuel", newPass: "Nouveau",
@@ -393,7 +395,7 @@ window.I18N = {
     safetyScanning: "Pointez la caméra vers le QR...", safetyScanFail: "Impossible de scanner — saisissez la clé manuellement.",
     qrUnsupported: "Ce navigateur ne peut pas scanner de QR — saisissez la clé manuellement.",
     agtName: "Agents Yijeeb serveur", agtPh: "Demandez aux agents… tâches, plans, rappels, export",
-    agtHello: "Bonjour ! Vous parlez aux agents serveur Yijeeb — 21 agents gouvernés : chaque action passe par une politique déterministe, puis votre approbation, puis une vérification indépendante et un journal chaîné.",
+    agtHello: "Bonjour ! Vous parlez aux agents serveur Yijeeb — 22 agents gouvernés : chaque action passe par une politique déterministe, puis votre approbation, puis une vérification indépendante et un journal chaîné.",
     agtHelp: "Essayez :\n• créer tâche : [titre] — responsable : [nom] — échéance : [jour]\n• mes tâches — la liste\n• terminer la tâche : [titre]\n• plan [objectif] — plan par phases\n• exporter la mémoire — export JSON signé (approbation)\n• rappelle-moi [chose] dans 1 heure — rappel serveur persistant\n• stats · tableau de bord · audit\n• traduire : [texte] · archiver [élément] · brouillon pour discussion 3 : texte\nConfidentialité : le serveur ne lit jamais vos messages chiffrés.",
     agtApprovalTitle: "Action nécessitant votre approbation", agtApprove: "Approuver", agtReject: "Refuser",
     agtExpires: "L'approbation expire automatiquement après 5 minutes",
@@ -406,6 +408,7 @@ window.I18N = {
     agtTimeout: "Délai d'attente dépassé — vérifiez le serveur et réessayez.",
     agtChipTasks: "Mes tâches", agtChipPlan: "Plan", agtChipStats: "Stats", agtChipAudit: "Audit", agtChipHelp: "Aide",
     agtNoTasks: "Aucune tâche — créez-en une : « créer tâche : … ».",
+    agtSchedFired: "Planification exécutée"
   },
 };
 

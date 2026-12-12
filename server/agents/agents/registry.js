@@ -21,12 +21,14 @@ const { ExportAgent } = require("./export");
 const { ImportAgent } = require("./import_agent");
 const { TaskAgent } = require("./task");
 const { PlanningAgent } = require("./planning");
+const { SchedulingAgent } = require("./scheduling");
 
 const AGENT_CLASSES = [
   ResearchAgent, SearchAgent, TranslationAgent, MemoryAgent, ReminderAgent,
   DocumentAgent, ReportAgent, NotificationAgent, CommunicationAgent, ArchiveAgent,
   PolicyAgent, VerifierAgent, AuditAgent, IntegrationAgent, DataAgent,
   AnalyticsAgent, DashboardAgent, ExportAgent, ImportAgent, TaskAgent, PlanningAgent,
+  SchedulingAgent,
 ];
 
 function buildAgents() {

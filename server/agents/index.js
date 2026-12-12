@@ -34,6 +34,7 @@ const HELP_TEXT = [
   "• تصدير/استيراد (بموافقتك): «صدّر الذاكرة» · استيراد JSON",
   "• مسودة رسالة: «مسودة للمحادثة 3: نص» — تُرسل بعد موافقتك وتشفيرك",
   "• مهام وخطط: «أنشئ مهمة: …» · «مهامي» · «أنجز المهمة: …» · «خطط لـ …»",
+  "• جدولة: «جدول مهمة: … بعد ساعة» · «جدولاتي» · «ألغِ الجدولة sched_…»",
   "الخصوصية: نص رسائلك المشفرة لا يراه الخادم أبدًا — كل ما سبق يعمل على بياناتك الخاصة أو بيانات وصفية فقط.",
 ].join("\n");
 
@@ -179,6 +180,25 @@ function build_runtime({ dataDir, io = null, pushModule = null, yijeebDbPath = n
           } catch { /* الدفع اختياري */ }
         }
         ctx.emitToUser(r.user_id, "agent:reminder:fired", { reminder_id: r.id, text: r.text });
+      }
+      // جدولة مستحقة (P1-4) → تنفيذ عبر المحرك نفسه بالموافقة المحفوظة
+      for (const job of store.dueSchedules(nowMs)) {
+        try {
+          const payload = JSON.parse(job.action_json);
+          const rec = engine.execute(
+            { tool: payload.tool, args: payload.args, summary: payload.summary },
+            job.owner_id,
+            job.approval_id || "sched_" + job.id,
+          );
+          store.markScheduleExecuted(job.id, rec.status === "rejected" ? "failed" : rec.status);
+          try { ledger.append("schedule.executed", job.owner_id, { schedule_id: job.id, tool: payload.tool, status: rec.status }); } catch { /* */ }
+          ctx.emitToUser(job.owner_id, "agent:schedule:fired", { schedule_id: job.id, tool: payload.tool, status: rec.status });
+        } catch (e) {
+          try {
+            store.markScheduleExecuted(job.id, "error");
+            ledger.append("schedule.error", "system", { schedule_id: job.id, error: String(e && e.message).slice(0, 200) });
+          } catch { /* */ }
+        }
       }
     } catch (e) {
       // فشل دورة مسح لا يُسقط الخادم — يُسجل في سجل التدقيق

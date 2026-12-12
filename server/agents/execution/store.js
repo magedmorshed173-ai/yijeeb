@@ -72,6 +72,13 @@ CREATE TABLE IF NOT EXISTS tasks (
   status TEXT DEFAULT 'open', created_at TEXT NOT NULL, updated_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_task_owner ON tasks(owner_id, status);
+CREATE TABLE IF NOT EXISTS schedules (
+  id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, text TEXT DEFAULT '',
+  run_at INTEGER NOT NULL, action_json TEXT NOT NULL,
+  approval_id TEXT DEFAULT '', status TEXT DEFAULT 'pending',
+  created_at TEXT NOT NULL, executed_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_sched_owner ON schedules(owner_id, status);
 `;
 
 class AgentStore {
@@ -325,6 +332,33 @@ class AgentStore {
   }
   updateTaskStatus(id, ownerId, status) {
     return this.db.prepare("UPDATE tasks SET status = ?, updated_at = ? WHERE id = ? AND owner_id = ?").run(status, new Date().toISOString(), id, ownerId).changes > 0;
+  }
+
+  /* ---------------- الجدولة (وكيل الجدولة — P1-4) ---------------- */
+  // كل جدولة تحمل الإجراء المقترح كاملًا + معرف الموافقة التي أقرّته عند الإنشاء —
+  // التنفيذ عند الاستحقاق يمر بالمحرك نفسه (سياسة ← تنفيذ ← تحقق ← سجل)
+  insertSchedule(e) {
+    this.db.prepare(
+      "INSERT INTO schedules (id, owner_id, text, run_at, action_json, approval_id, status, created_at) VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)"
+    ).run(e.id, e.owner_id, e.text || "", e.run_at, e.action_json, e.approval_id || "", e.created_at);
+  }
+  listSchedules(ownerId, pendingOnly = true, limit = 50) {
+    const sql = pendingOnly
+      ? "SELECT * FROM schedules WHERE owner_id = ? AND status = 'pending' ORDER BY run_at ASC LIMIT ?"
+      : "SELECT * FROM schedules WHERE owner_id = ? ORDER BY run_at ASC LIMIT ?";
+    return this.db.prepare(sql).all(String(ownerId), limit);
+  }
+  getSchedule(id, ownerId) {
+    return this.db.prepare("SELECT * FROM schedules WHERE id = ? AND owner_id = ?").get(String(id), String(ownerId)) || null;
+  }
+  cancelSchedule(id, ownerId) {
+    return this.db.prepare("UPDATE schedules SET status = 'cancelled' WHERE id = ? AND owner_id = ? AND status = 'pending'").run(id, String(ownerId)).changes > 0;
+  }
+  dueSchedules(nowMs) {
+    return this.db.prepare("SELECT * FROM schedules WHERE status = 'pending' AND run_at <= ?").all(nowMs);
+  }
+  markScheduleExecuted(id, status = "executed") {
+    this.db.prepare("UPDATE schedules SET status = ?, executed_at = ? WHERE id = ?").run(status, new Date().toISOString(), String(id));
   }
 }
 

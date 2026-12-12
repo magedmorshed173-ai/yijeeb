@@ -28,12 +28,16 @@ echo "--- 3) قصص: A ينشر، C (بلا محادثة مشتركة) لا ير
 CID=$(curl -s -X POST $BASE/api/conversations -H "Authorization: Bearer $TA" -H 'Content-Type: application/json' \
   -d '{"type":"dm","members":["user_b"]}' | python3 -c "import json,sys; print(json.load(sys.stdin)['id'])")
 echo "conv id: $CID"
+ID_A=$(curl -s $BASE/api/auth/me -H "Authorization: Bearer $TA" | python3 -c "import json,sys; print(json.load(sys.stdin)['user']['id'])")
+ID_B=$(curl -s $BASE/api/auth/me -H "Authorization: Bearer $TB" | python3 -c "import json,sys; print(json.load(sys.stdin)['user']['id'])")
+# H-04 الجذري: القصة تُنشر بمفاتيح مغلّفة لكل مستلم (المؤلف + دائرة المشتركين)
 curl -s -X POST $BASE/api/stories -H "Authorization: Bearer $TA" -H 'Content-Type: application/json' \
-  -d '{"ciphertext":"AAAA","iv":"BBBB","type":"text"}' > /dev/null
+  -d "{\"ciphertext\":\"AAAA\",\"iv\":\"BBBB\",\"type\":\"text\",\"wrapped\":[{\"userId\":$ID_A,\"wrapped_key\":\"WK_A\",\"iv\":\"IV_A\"},{\"userId\":$ID_B,\"wrapped_key\":\"WK_B\",\"iv\":\"IV_B\"}]}" > /dev/null
 SEEN_C=$(curl -s $BASE/api/stories -H "Authorization: Bearer $TC" | python3 -c "import json,sys; print(len(json.load(sys.stdin)['stories']))")
-SEEN_B=$(curl -s $BASE/api/stories -H "Authorization: Bearer $TB" | python3 -c "import json,sys; print(len(json.load(sys.stdin)['stories']))")
-echo "stories seen by C (no shared conv) = $SEEN_C ; by B (shared conv) = $SEEN_B"
-[ "$SEEN_C" = "0" ] && [ "$SEEN_B" = "1" ] && echo "PASS H-04" || echo "FAIL H-04"
+SEEN_B=$(curl -s $BASE/api/stories -H "Authorization: Bearer $TB" | python3 -c "import json,sys; d=json.load(sys.stdin)['stories']; print(len(d) if (d and d[0].get('wrappedKey')=='WK_B') else 0)")
+KEY_LEAK=$(curl -s $BASE/api/stories -H "Authorization: Bearer $TB" | grep -c "WK_A" || true)
+echo "stories seen by C (no shared conv) = $SEEN_C ; by B (key matched) = $SEEN_B ; leaked keys to B = $KEY_LEAK"
+[ "$SEEN_C" = "0" ] && [ "$SEEN_B" = "1" ] && [ "$KEY_LEAK" = "0" ] && echo "PASS H-04" || echo "FAIL H-04"
 
 echo "--- 4) رسالة زوالية منتهية تُخفى من السجل"
 DB_PATH="${DATA_DIR:-/tmp/yijtest}/yijeeb.db"

@@ -24,10 +24,10 @@ const AGENTS_CATALOG = [
   { name: "import_agent", kind: "implemented", description: "استيراد JSON مع تحقق مخطط — موافقة إلزامية من العقد" },
   { name: "task", kind: "implemented", description: "المهام: إنشاء وتحديث وعرض في agents.db — موافقة إلزامية على أي كتابة" },
   { name: "planning", kind: "implemented", description: "خطط مرحلية للأهداف (تقريري — التحويل لمهام عبر وكيل المهام)" },
+  { name: "scheduling", kind: "implemented", description: "جدولة إجراءات مستقبلية بموافقة مرتبطة — تنفيذ آمن عند الاستحقاق عبر المحرك" },
   // مخطط للمراحل القادمة:
   { name: "conversation", kind: "planned", description: "المحادثة العامة — تغطيها حاليًا بطاقة الإرشاد والمساعد العميلي" },
   { name: "writing", kind: "planned", description: "الكتابة وإعادة الصياغة — تغطيها حاليًا أدوات المساعد العميلي" },
-  { name: "scheduling", kind: "planned", description: "جدولة إجراءات كاملة بوقت مستقبلي — فوق طبقة التذكيرات" },
 ];
 
 function implementedAgents() {

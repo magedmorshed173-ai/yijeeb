@@ -96,6 +96,13 @@ CREATE TABLE IF NOT EXISTS stories (
   created_at INTEGER NOT NULL,
   expires_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS story_keys (
+  story_id INTEGER NOT NULL REFERENCES stories(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  wrapped_key TEXT NOT NULL,
+  iv TEXT NOT NULL,
+  PRIMARY KEY (story_id, user_id)
+);
 CREATE TABLE IF NOT EXISTS story_views (
   story_id INTEGER NOT NULL REFERENCES stories(id) ON DELETE CASCADE,
   viewer_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -245,16 +252,26 @@ const stmts = {
   insertStory: db.prepare(
     `INSERT INTO stories (user_id, ciphertext, iv, type, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)`
   ),
+  insertStoryKey: db.prepare(
+    `INSERT OR IGNORE INTO story_keys (story_id, user_id, wrapped_key, iv) VALUES (?, ?, ?, ?)`
+  ),
+  // H-04 الجذري: القصة تُعاد لمن يملك مفتاحها المغلَّف فقط (المؤلف + دائرة المشتركين)
+  // — ولا مفتاح لغير صاحبه في أي ناتج
   listStories: db.prepare(`
-    SELECT s.id, s.user_id AS userId, u.username, s.ciphertext, s.iv, s.type,
+    SELECT s.id, s.user_id AS userId, u.username, u.public_key AS authorPublicKey,
+           s.ciphertext, s.iv, s.type,
+           sk.wrapped_key AS wrappedKey, sk.iv AS keyIv,
            s.created_at AS createdAt, s.expires_at AS expiresAt
-    FROM stories s JOIN users u ON u.id = s.user_id
+    FROM stories s
+    JOIN users u ON u.id = s.user_id
+    JOIN story_keys sk ON sk.story_id = s.id AND sk.user_id = ?
     WHERE s.expires_at > ?
-      AND (s.user_id = ? OR s.user_id IN (
-            SELECT b.user_id FROM conversation_members a
-            JOIN conversation_members b ON a.conversation_id = b.conversation_id
-            WHERE a.user_id = ?))
     ORDER BY s.created_at DESC
+  `),
+  storyViewers: db.prepare(`
+    SELECT DISTINCT b.user_id AS uid FROM conversation_members a
+    JOIN conversation_members b ON a.conversation_id = b.conversation_id
+    WHERE a.user_id = ?
   `),
   upsertKeyBackup: db.prepare(`
     INSERT INTO key_backups (user_id, ciphertext, iv, salt, iterations, created_at)

@@ -307,15 +307,20 @@
   const AR_DIGITS = { "٠": 0, "١": 1, "٢": 2, "٣": 3, "٤": 4, "٥": 5, "٦": 6, "٧": 7, "٨": 8, "٩": 9 };
   const toNum = (s) => Number(s.replace(/[٠-٩]/g, (d) => AR_DIGITS[d]));
   function parseWhen(s) {
-    let m = s.match(/بعد\s*([٠-٩0-9]+)\s*(دقيقة|دقائق|ساعة|ساعات|ساعتين|يوم|أيام)/);
+    let m = s.match(/بعد\s*([٠-٩0-9]+)\s*(دقيقة|دقائق|دقيقتين|ساعة|ساعات|ساعتين|يوم|أيام)/);
     if (m) {
       const n = toNum(m[1]);
       const unit = m[2];
-      const mult = unit === "دقيقة" || unit === "دقائق" ? 60_000 : unit === "ساعة" || unit === "ساعات" || unit === "ساعتين" ? 3_600_000 : 86_400_000;
+      const mult = unit === "دقيقة" || unit === "دقائق" ? 60_000
+      : unit === "دقيقتين" ? 120_000
+      : unit === "ساعة" || unit === "ساعات" ? 3_600_000
+      : unit === "ساعتين" ? 7_200_000 : 86_400_000;
       return now() + n * mult;
     }
     m = s.match(/بعد\s*نصف\s*ساعة/);
     if (m) return now() + 1_800_000;
+    if (/بعد\s*دقيقتين/.test(s)) return now() + 120_000;
+    if (/بعد\s*ساعتين/.test(s)) return now() + 7_200_000;
     m = s.match(/الساعة\s*([٠-٩0-9]+)[:٫.]([٠-٩0-9]+)?/);
     if (m) {
       let hh = toNum(m[1]); const mm = m[2] ? toNum(m[2]) : 0;

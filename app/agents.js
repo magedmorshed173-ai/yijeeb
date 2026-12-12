@@ -42,6 +42,7 @@
     s.on("agent:execution", onExecution);
     s.on("agent:draft", onDraft);
     s.on("agent:reminder:fired", onReminder);
+    s.on("agent:schedule:fired", onScheduleFired);
   }
   setInterval(bind, 3000); // فحص زهيد — يلتقط المقبس الجديد بعد كل إعادة اتصال
 
@@ -228,6 +229,18 @@
     try {
       if (Notification.permission === "granted") {
         new Notification(T("appName"), { body: T("asstRemFired") + ": " + r.text, tag: "yijeeb-agt-rem-" + (r.reminder_id || "") });
+      }
+    } catch { /* الإشعارات اختيارية */ }
+  }
+
+  /* ================== جدولة مستحقة (بث الخادم للمالك فقط) ================== */
+  function onScheduleFired(j) {
+    if (!j || !j.tool) return;
+    const status = j.status === "verified" ? T("agtExecOk") : j.status === "failed" ? T("agtExecFail") : T("agtExecRejected");
+    bubble("server", "🗓 " + T("agtSchedFired") + " (" + j.tool + "): " + status);
+    try {
+      if (Notification.permission === "granted") {
+        new Notification(T("appName"), { body: T("agtSchedFired") + " · " + j.tool, tag: "yijeeb-agt-sched-" + (j.schedule_id || "") });
       }
     } catch { /* الإشعارات اختيارية */ }
   }

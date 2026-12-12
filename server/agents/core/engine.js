@@ -132,6 +132,9 @@ class ExecutionEngine {
 
     let result;
     try {
+      // إرفاق معرف الموافقة بالإجراء — الأدوات المركّبة (مثل الجدولة) تحفظه
+      // ليعود التنفيذ عند الاستحقاق عبر المحرك نفسه ببواباته
+      action.approval_id = approvalId;
       result = tool.execute(action.args, String(actorId), action);
     } catch (exc) {
       // عزل أعطال الأدوات عن المنظومة مقصود — فشل الأداة لا يُسقط الخادم

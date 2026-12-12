@@ -1098,6 +1098,7 @@ $("rotate-key").addEventListener("click", async () => {
 });
 
 // ===== STORIES =====
+// H-04 الجذري: القصة مشفرة بمفتاح عشوائي ويُغلَّف لكل مستلم (المؤلف + دائرة المشتركين)
 $("stories-btn").addEventListener("click", async () => {
   $("stories-modal").classList.remove("hidden");
   try {
@@ -1109,7 +1110,12 @@ $("stories-btn").addEventListener("click", async () => {
       const b = document.createElement("b"); b.textContent = s.username;
       const p = document.createElement("p");
       try {
-        const key = await YijCrypto.deriveShared(state.myKeys.privateKey, state.myKeys.publicKey);
+        if (!s.wrappedKey || !s.authorPublicKey || !state.myKeys) throw new Error("no key");
+        const key = await YijCrypto.unwrapGroupKey(
+          { wrapped_key: s.wrappedKey, iv: s.keyIv },
+          state.myKeys.privateKey,
+          s.authorPublicKey,
+        );
         p.textContent = await YijCrypto.decrypt(key, s.ciphertext, s.iv);
       } catch { p.textContent = "🔒"; }
       const sm = document.createElement("small");
@@ -1124,9 +1130,21 @@ $("story-form").addEventListener("submit", async (e) => {
   const text = $("story-input").value.trim();
   if (!text) return;
   try {
-    const key = await YijCrypto.deriveShared(state.myKeys.privateKey, state.myKeys.publicKey);
+    // مفتاح عشوائي للقصة، ويُغلَّف لكل مستلم (المؤلف + أطراف المحادثات الخاصة — بحد 50)
+    const key = await YijCrypto.generateGroupKey();
     const { ciphertext, iv } = await YijCrypto.encrypt(key, text);
-    await api("/api/stories", { method: "POST", body: JSON.stringify({ ciphertext, iv, type: "text" }) });
+    const seen = new Set([state.user.id]);
+    const wrapped = [];
+    const selfW = await YijCrypto.wrapGroupKeyForMember(key, state.myKeys.privateKey, state.myKeys.publicKey);
+    wrapped.push({ userId: state.user.id, ...selfW });
+    for (const c of state.convs) {
+      if (c.type !== "dm" || !c.peerId || !c.peerPublicKey || seen.has(c.peerId)) continue;
+      seen.add(c.peerId);
+      if (wrapped.length >= 50) break;
+      const w = await YijCrypto.wrapGroupKeyForMember(key, state.myKeys.privateKey, c.peerPublicKey);
+      wrapped.push({ userId: c.peerId, ...w });
+    }
+    await api("/api/stories", { method: "POST", body: JSON.stringify({ ciphertext, iv, type: "text", wrapped }) });
     $("story-input").value = "";
     $("stories-btn").click();
   } catch (err) { alert("✗ " + err.message); }
@@ -1186,13 +1204,20 @@ $("push-btn").addEventListener("click", async () => {
 });
 
 // ===== CALLS (WebRTC — الوسائط مشفرة DTLS-SRTP بين الطرفين مباشرة) =====
-const ICE_CONFIG = {
-  iceServers: [
-    { urls: ["stun:stun.cloudflare.com:3478", "stun:openrelay.metered.ca:80"] },
-    { urls: "turn:openrelay.metered.ca:80", username: "openrelayproject", credential: "openrelayproject" },
-    { urls: "turn:openrelay.metered.ca:443?transport=tcp", username: "openrelayproject", credential: "openrelayproject" },
-  ],
-};
+// إصلاح L-10: TURN/STUN من الخادم (self-host) عبر /api/rtc/config — بلا خدمات عامة ثابتة
+let rtcConfig = null;
+async function getIceServers() {
+  if (rtcConfig) return rtcConfig;
+  try {
+    const r = await api("/api/rtc/config");
+    if (r && Array.isArray(r.iceServers) && r.iceServers.length) {
+      rtcConfig = r.iceServers;
+      return rtcConfig;
+    }
+  } catch { /* fallback أدناه */ }
+  rtcConfig = [{ urls: ["stun:stun.cloudflare.com:3478"] }];
+  return rtcConfig;
+}
 const call = { pc: null, role: null, peerId: 0, video: false, local: null, pendingOffer: null,
   ringT: null, audioCtx: null, durT: null, timeout: null, accepted: false, connected: false };
 
@@ -1239,8 +1264,8 @@ function showLocalPip() {
   if (call.video && call.local) $("local-video").srcObject = call.local;
 }
 
-function newPC() {
-  const pc = new RTCPeerConnection(ICE_CONFIG);
+function newPC(iceServers) {
+  const pc = new RTCPeerConnection({ iceServers });
   pc.onicecandidate = (e) => {
     if (e.candidate) state.socket.emit("call:ice", { to: call.peerId, candidate: e.candidate.toJSON() });
   };
@@ -1261,7 +1286,8 @@ async function startCall(video) {
   showCallUI("outgoing", convTitle(state.activeConv), "ringing");
   showLocalPip();
   startRing("out");
-  const pc = newPC(); call.pc = pc;
+  const iceServers = await getIceServers();
+  const pc = newPC(iceServers); call.pc = pc;
   call.local.getTracks().forEach((tr) => pc.addTrack(tr, call.local));
   try {
     const offer = await pc.createOffer();
@@ -1290,7 +1316,8 @@ async function acceptCall() {
   try {
     call.local = await navigator.mediaDevices.getUserMedia({ audio: true, video: call.video ? { facingMode: "user" } : false });
   } catch { endCall(true); return flashStatus(t("callDenied")); }
-  const pc = newPC(); call.pc = pc;
+  const iceServers = await getIceServers();
+  const pc = newPC(iceServers); call.pc = pc;
   call.local.getTracks().forEach((tr) => pc.addTrack(tr, call.local));
   try {
     await pc.setRemoteDescription(call.pendingOffer);

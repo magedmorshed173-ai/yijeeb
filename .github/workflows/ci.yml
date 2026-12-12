@@ -16,9 +16,9 @@ jobs:
           node-version: "22.14.0"
       - name: Install
         run: cd server && npm ci
-      - name: Unit + integration tests (62)
+      - name: Unit + integration tests (71)
         run: cd server && npm test
-      - name: Agent flow examples (10)
+      - name: Agent flow examples (11)
         run: cd server && for f in agents/examples/*_example.js; do node "$f" >/dev/null || exit 1; done
       - name: Syntax check all JS
         run: find server app scripts e2e -name '*.js' -not -path '*/node_modules/*' -print0 | xargs -0 -n1 node --check
@@ -28,6 +28,13 @@ jobs:
         run: bash scripts/scan-secrets.sh
       - name: Dependency audit
         run: cd server && npm audit --omit=dev --audit-level=high
+      - name: SBOM (CycloneDX)
+        run: cd server && npm sbom --sbom-format=cyclonedx > ../sbom-server.json
+      - name: Upload SBOM artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: sbom-server
+          path: sbom-server.json
       - name: HTTP smoke test
         run: bash scripts/run-smoke.sh
 

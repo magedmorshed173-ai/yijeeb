@@ -61,15 +61,19 @@ const AR_DIGITS = { "٠": 0, "١": 1, "٢": 2, "٣": 3, "٤": 4, "٥": 5, "٦": 
 function _toNum(s) { return Number(String(s).replace(/[٠-٩]/g, (d) => AR_DIGITS[d])); }
 function parseWhen(text) {
   const s = String(text || "");
-  let m = s.match(/بعد\s*([٠-٩0-9]+)\s*(دقيقة|دقائق|ساعة|ساعات|ساعتين|يوم|أيام)/);
+  let m = s.match(/بعد\s*([٠-٩0-9]+)\s*(دقيقة|دقائق|دقيقتين|ساعة|ساعات|ساعتين|يوم|أيام)/);
   if (m) {
     const n = _toNum(m[1]);
     const unit = m[2];
     const mult = (unit === "دقيقة" || unit === "دقائق") ? 60_000
-      : (unit === "ساعة" || unit === "ساعات" || unit === "ساعتين") ? 3_600_000 : 86_400_000;
+      : (unit === "دقيقتين") ? 120_000
+      : (unit === "ساعة" || unit === "ساعات") ? 3_600_000
+      : (unit === "ساعتين") ? 7_200_000 : 86_400_000;
     return Date.now() + n * mult;
   }
   if (/بعد\s*نصف\s*ساعة/.test(s)) return Date.now() + 1_800_000;
+  if (/بعد\s*دقيقتين/.test(s)) return Date.now() + 120_000;
+  if (/بعد\s*ساعتين/.test(s)) return Date.now() + 7_200_000;
   m = s.match(/الساعة\s*([٠-٩0-9]+)[:٫.]([٠-٩0-9]+)?/);
   if (m) {
     let hh = _toNum(m[1]); const mm = m[2] ? _toNum(m[2]) : 0;
@@ -918,6 +922,93 @@ class TaskListTool extends Tool {
   }
 }
 
+/* --- 24) الجدولة (P1-4): إجراء مستقبلي بموافقة مرتبطة — التنفيذ عبر المحرك عند الاستحقاق --- */
+const SCHEDULE_ACTIONS = Object.freeze({
+  "task.create": "إنشاء مهمة",
+  "notification.manage": "إشعار",
+  "kb.write": "ملاحظة معرفة",
+});
+class ScheduleManageTool extends Tool {
+  contract = ToolContract({
+    name: "schedule.manage", description: "جدولة إجراء مستقبلي (مهمة/إشعار/ملاحظة) — موافقة إلزامية عند الإنشاء، والتنفيذ عند الاستحقاق عبر المحرك نفسه",
+    permission: "schedule.manage", requires_approval: true,
+    input_schema: { op: "create|list|cancel", text: "string?", at_ms: "number?", action: "object?", schedule_id: "string?" },
+    result_display: ["schedules"],
+  });
+  execute(args, actorId, action) {
+    const op = String(args.op || "list");
+    if (op === "create") {
+      const text = String(args.text || "").trim().slice(0, 140);
+      const at = Number(args.at_ms) > 0 ? Number(args.at_ms) : parseWhen(String(args.raw_text || args.text || ""));
+      if (!text) return ToolResult({ success: false, error: "نص الجدولة مطلوب" });
+      if (!at || at <= Date.now()) return ToolResult({ success: false, error: "وقت الجدولة غير صالح — مثال: «بعد 10 دقائق» أو «الساعة 9 مساءً»" });
+      const inner = args.action && typeof args.action === "object" ? args.action : null;
+      if (!inner) return ToolResult({ success: false, error: "الإجراء المجدول مطلوب" });
+      const toolName = String(inner.tool || "");
+      if (!SCHEDULE_ACTIONS[toolName]) {
+        return ToolResult({ success: false, error: "الإجراء غير مسموح للجدولة — المسموح: " + Object.keys(SCHEDULE_ACTIONS).join(", ") });
+      }
+      const innerArgs = inner.args && typeof inner.args === "object" ? { ...inner.args } : {};
+      if (toolName === "task.create") {
+        const t = String(innerArgs.title || "").trim().slice(0, 200);
+        if (!t) return ToolResult({ success: false, error: "عنوان المهمة المجدولة مطلوب" });
+        innerArgs.title = t;
+        innerArgs.description = String(innerArgs.description || "").slice(0, 500) || "مجدولة عبر وكيل الجدولة";
+        innerArgs.assignee = String(innerArgs.assignee || "").slice(0, 80);
+        innerArgs.due_date = String(innerArgs.due_date || "").slice(0, 60);
+      } else if (toolName === "notification.manage") {
+        const tx = String(innerArgs.text || "").trim().slice(0, 500);
+        if (!tx) return ToolResult({ success: false, error: "نص الإشعار المجدول مطلوب" });
+        innerArgs.op = "send";
+        innerArgs.text = tx;
+      } else if (toolName === "kb.write") {
+        const k = String(innerArgs.key || "").trim().slice(0, 120);
+        const v = String(innerArgs.value || "").trim().slice(0, 2000);
+        if (!k || !v) return ToolResult({ success: false, error: "مفتاح/قيمة الملاحظة المجدولة مطلوبان" });
+        innerArgs.key = k; innerArgs.value = v;
+        innerArgs.source = String(innerArgs.source || "schedule").slice(0, 200);
+      }
+      const id = newId("sched");
+      const payload = { tool: toolName, args: innerArgs, summary: String(inner.summary || SCHEDULE_ACTIONS[toolName]).slice(0, 160) };
+      this.ctx.store.insertSchedule({
+        id, owner_id: String(actorId), text, run_at: at,
+        action_json: JSON.stringify(payload),
+        approval_id: String((action && action.approval_id) || ""),
+        created_at: utcnow(),
+      });
+      return ToolResult({ success: true, data: { op, schedules: [{ id, text, run_at: new Date(at).toISOString(), action: payload }] } });
+    }
+    if (op === "cancel") {
+      const ok = this.ctx.store.cancelSchedule(String(args.schedule_id || ""), String(actorId));
+      return ok
+        ? ToolResult({ success: true, data: { op, schedules: [{ cancelled: args.schedule_id }] } })
+        : ToolResult({ success: false, error: "جدولة غير معروفة أو منفَّذة سابقًا" });
+    }
+    const rows = this.ctx.store.listSchedules(String(actorId), args.pending_only !== false, 50);
+    return ToolResult({
+      success: true,
+      data: {
+        op,
+        schedules: rows.map((r) => ({
+          id: r.id, text: r.text, run_at: new Date(r.run_at).toISOString(),
+          action: JSON.parse(r.action_json), status: r.status,
+        })),
+      },
+    });
+  }
+  probe(action, actorId, result) {
+    if (!result.success) return [];
+    if (action.args.op === "create") {
+      const row = this.ctx.store.getSchedule(result.data.schedules[0].id, String(actorId));
+      const ok = row && row.status === "pending";
+      return [EvidenceArtifact("readback", ok
+        ? "الجدولة محفوظة في المخزن الدائم وتستحق في " + new Date(row.run_at).toISOString()
+        : "الجدولة غير موجودة بعد الكتابة", { found: !!ok })];
+    }
+    return [EvidenceArtifact("receipt", "عملية جدولة: " + result.data.op)];
+  }
+}
+
 /* ============================== السجل ============================== */
 class ToolRegistry {
   constructor(ctx) {
@@ -930,6 +1021,7 @@ class ToolRegistry {
       new ImportDataTool(ctx), new ArchiveManageTool(ctx), new IntegrationHealthTool(ctx),
       new AuditQueryTool(ctx), new VerifyHistoryTool(ctx), new PolicyExplainTool(ctx),
       new MemoryManageTool(ctx), new TaskCreateTool(ctx), new TaskUpdateTool(ctx), new TaskListTool(ctx),
+      new ScheduleManageTool(ctx),
     ];
     this._byName = new Map(tools.map((t) => [t.contract.name, t]));
   }

@@ -3,6 +3,7 @@ const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
 const crypto = require("crypto");
 const { stmts } = require("./db");
+const metrics = require("./metrics");
 
 const router = express.Router();
 
@@ -118,14 +119,14 @@ function sessionValid(p, user) {
 function authRequired(req, res, next) {
   const h = req.headers.authorization || "";
   const t = h.startsWith("Bearer ") ? h.slice(7) : null;
-  if (!t) return res.status(401).json({ error: "unauthorized" });
+  if (!t) { metrics.inc("auth_failures"); return res.status(401).json({ error: "unauthorized" }); }
   const p = verifyToken(t);
-  if (!p) return res.status(401).json({ error: "unauthorized" });
+  if (!p) { metrics.inc("auth_failures"); return res.status(401).json({ error: "unauthorized" }); }
   const user = stmts.findUserById.get(p.sub);
-  if (!user) return res.status(401).json({ error: "unauthorized" });
+  if (!user) { metrics.inc("auth_failures"); return res.status(401).json({ error: "unauthorized" }); }
   // إصلاح H-05: رمز بإصدار أقدم من الحالي (بعد تغيير كلمة المرور) مرفوض
-  if ((p.tv || 0) !== (user.token_version || 0)) return res.status(401).json({ error: "unauthorized" });
-  if (!sessionValid(p, user)) return res.status(401).json({ error: "unauthorized" });
+  if ((p.tv || 0) !== (user.token_version || 0)) { metrics.inc("auth_failures"); return res.status(401).json({ error: "unauthorized" }); }
+  if (!sessionValid(p, user)) { metrics.inc("auth_failures"); return res.status(401).json({ error: "unauthorized" }); }
   req.user = user;
   req.auth = p;
   next();

@@ -9,8 +9,9 @@
 تطبيق دردشة عربي خفيف وسريع: شات نصي وصوتي، رسائل صوتية، ومكالمات فيديو — بلا بطء وبلا إعلانات.
 
 [![Landing](https://img.shields.io/badge/Landing-yijeeb.vercel.app-0D9488?style=for-the-badge&logo=vercel)](https://yijeeb.vercel.app)
-[![Tests](https://img.shields.io/badge/Tests-62%2F62%20%E2%9C%93-5EEAD4?style=for-the-badge&labelColor=0F766E)](#-الاختبارات)
+[![Tests](https://img.shields.io/badge/Tests-71%2F71%20%E2%9C%93-5EEAD4?style=for-the-badge&labelColor=0F766E)](#-الاختبارات)
 [![E2E](https://img.shields.io/badge/E2E-Playwright-5EEAD4?style=for-the-badge&labelColor=0F766E)](#-الاختبارات)
+[![SAST](https://img.shields.io/badge/SAST-CodeQL-5EEAD4?style=for-the-badge&labelColor=0F766E)](.github/workflows/codeql.yml)
 [![License](https://img.shields.io/badge/License-Proprietary-042F2E?style=for-the-badge)](LICENSE)
 [![Status](https://img.shields.io/badge/Phase-Chat_%2B_Calls-5EEAD4?style=for-the-badge&labelColor=0F766E)](#-خطة-التطوير)
 
@@ -52,9 +53,11 @@
 | ☀️ | **وضع فاتح/داكن** | بهوية يجيب الفيروزية |
 | 🔔 | **إشعارات Web Push** | عبر VAPID مباشرة — بلا وسيط خارجي |
 | 🔑 | **نسخة احتياطية للمفاتيح** | رمز استعادة PBKDF2 (600k تكرار) |
-| ◉ | **ستوريز** | 24 ساعة، مشفرة |
+| ◉ | **ستوريز E2EE** | 24 ساعة، مشفرة بمفتاح لكل قصة يُغلَّف لكل مستلم (المؤلف + دائرة المشتركين) — لا قصة بلا مفتاح |
 | 🌍 | **i18n** | عربي / English / Français |
 | ✦ | **مساعد يجيب الذكي** | وكيل محاكم داخل العميل — انظر قسم «مساعد يجيب» أدناه |
+| 🗓 | **وكيل الجدولة** | «جدول مهمة/إشعار/ملاحظة بعد ساعة» — موافقة مرتبطة ثم تنفيذ آمن عند الاستحقاق |
+| 📡 | **TURN/STUN ذاتي** | إعدادات WebRTC من البيئة (`RTC_*`) — بلا خدمات عامة ثابتة |
 | 📱 | **PWA** | قابل للتثبيت + عمل دون اتصال |
 | 🖥️ | **كل المنصات** | أندرويد (Termux) · iOS · ويندوز · لينكس · ماك · Docker — بسطر واحد |
 | 🛡️ | **حماية الخادم** | Helmet + CSP + Rate limits + JWT |
@@ -116,11 +119,11 @@ yijeeb/
 │   ├── backup.js       ← نسخ احتياطي متسق (VACUUM INTO) + تدوير
 │   ├── security.js     ← Helmet + Rate limits
 │   ├── push.js         ← Web Push VAPID
-│   ├── tests/          ← 15 اختبارًا (جلسات/2FA، ترقيم، نسخ)
-│   └── agents/         ← إطار الوكلاء الخادمي: 21 وكيلًا (سياسة ← موافقة ← تنفيذ ← تحقق ← تدقيق)
+│   ├── tests/          ← 20 اختبارًا (جلسات/2FA، ترقيم، نسخ، قصص E2EE، مراقبة)
+│   └── agents/         ← إطار الوكلاء الخادمي: 22 وكيلًا (سياسة ← موافقة ← تنفيذ ← تحقق ← تدقيق)
 │       ├── core/ · execution/ · verification/
-│       ├── tests/      ← 47 اختبارًا (node:test)
-│       └── examples/   ← 10 تدفقات قابلة للتشغيل
+│       ├── tests/      ← 51 اختبارًا (node:test)
+│       └── examples/   ← 11 تدفقًا قابلة للتشغيل
 ├── e2e/                ← Playwright: تسجيل/جلسات/2FA/رقم أمان/وكلاء
 ├── .github/workflows/  ← CI: اختبارات، i18n، أسرار، audit، دخان، E2E
 ├── render.yaml         ← نشر Render بضغطة
@@ -186,9 +189,9 @@ JWT_SECRET=$(node -e "console.log(require('crypto').randomBytes(48).toString('he
 
 ## الاختبارات
 
-**الخادم والوكلاء**: **62/62** ✓ — `npm test` في `server/`: 47 اختبار وكلاء + 8 اختبارات جلسات/2FA/رموز استرداد + 4 ترقيم مؤشري + 3 نسخ احتياطي. تشمل بوابة العقد الحتمية، ملكية الموافقة، المهلة، حدود المعدل، سلسلة التدقيق وارتكازاتها، عزل المالك، ملكية `verify.history`، نطاق الإحصاءات، الإشعار المتبادل، الاستيراد المتكرر، أرشفة المستندات، وترجمة اللغة نفسها.
+**الخادم والوكلاء**: **71/71** ✓ — `npm test` في `server/`: 51 اختبار وكلاء (منها الجدولة الكاملة) + 20 اختبار خادمًا (جلسات/2FA/رموز استرداد 8، ترقيم 4، نسخ 3، قصص E2EE 4، مراقبة 1).
 
-**E2E متصفح**: Playwright/Chromium — تسجيل + رمز استعادة + قائمة الجلسات + تفعيل 2FA برمز TOTP + رقم الأمان/QR + وكلاء الخادم. **دخان HTTP**: 6/6 (قصص، زوالية، إبطال الجلسة، CSP، `sw.js`).
+**E2E متصفح**: Playwright/Chromium — تسجيل + رمز استعادة + قائمة الجلسات + تفعيل 2FA برمز TOTP + رقم الأمان/QR + وكلاء الخادم. **دخان HTTP**: 6/6 (قصص الجمهور المغلق + عدم تسريب المفاتيح، زوالية، إبطال الجلسة، CSP، `sw.js`).
 
 ## نقاط حرجة
 
@@ -209,7 +212,8 @@ JWT_SECRET=$(node -e "console.log(require('crypto').randomBytes(48).toString('he
 | **5** | تشفير متقدم (Double Ratchet) + رسائل مختفية | ⏳ |
 | **بحوث** | المسح التنافسي الشامل (15 منافسًا، مصفوفة ميزات، RICE/ICE، 74 مصدرًا) | ✅ [docs/competitive-analysis.md](docs/competitive-analysis.md) |
 | **جودة** | مراجعة الكود v3.0: 40 نتيجة (3 حرجة، 2 عالية، 13 متوسطة، 18 منخفضة، 4 معلوماتية) — 36 إصلاحًا + تنفيذ P0 مع 62 اختبارًا | ✅ [docs/code-review.md](docs/code-review.md) |
-| **P0** | أولويات P0: رقم الأمان/QR، 2FA وجلسات، ترقيم مؤشري، نسخ احتياطي، CI/E2E | ✅ |
+| **P0** | أولويات P0: رقم الأمان/QR، 2FA وجلسات، ترقيم مؤشري، نسخ احتياطي، CI/E2E/SAST/SBOM | ✅ |
+| **P1** | قفزات P1: ستوريات E2EE بجمهور مغلق، وكيل الجدولة، TURN ذاتي (إعدادات)، `/metrics` | ✅/◐ |
 | **خارطة الطريق** | خطة التطوير الشاملة 2027–2028: أمان، موثوقية، فجوات المنتج (أندرويد/مزامنة/مكالمات/QR)، منصة، مقاييس | ✅ [docs/roadmap.md](docs/roadmap.md) |
 
 ## التقنيات
