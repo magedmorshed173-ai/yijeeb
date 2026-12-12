@@ -1,0 +1,17 @@
+// WS-3.1: مشروع Android TWA — يعتمد androidbrowserhelper LauncherActivity
+// البناء: انظر docs/android.md — التوقيع عبر متغيرات البيئة (لا مفاتيح في المستودع)
+pluginManagement {
+    repositories {
+        google()
+        mavenCentral()
+        gradlePluginPortal()
+    }
+}
+dependencyResolutionManagement {
+    repositories {
+        google()
+        mavenCentral()
+    }
+}
+rootProject.name = "Yijeeb"
+include ':app'

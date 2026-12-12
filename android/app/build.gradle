@@ -1,0 +1,53 @@
+// WS-3.1: وحدة التطبيق — TWA عبر LauncherActivity من androidbrowserhelper.
+// العناصر النائبة app.yijeeb.example / app.yijeeb.twa تُستبدل بنطاقك ومعرّف
+// حزمتك عند البناء (scripts/build-android.sh يفعل ذلك تلقائيًا من YIJEEB_HOST).
+// التوقيع من متغيرات البيئة حصرًا — لا مفاتيح في المستودع أبدًا.
+plugins {
+    id 'com.android.application'
+}
+
+def keystorePath = System.getenv("ANDROID_KEYSTORE") ?: ""
+
+android {
+    namespace 'app.yijeeb.twa'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId 'app.yijeeb.twa'
+        minSdk 23          // Chrome دعم Trusted Web Activity من API 23
+        targetSdk 34
+        versionCode 1
+        versionName "1.0.0"
+    }
+
+    signingConfigs {
+        release {
+            if (keystorePath) {
+                storeFile file(keystorePath)
+                storePassword System.getenv("ANDROID_KEYSTORE_PASSWORD")
+                keyAlias System.getenv("ANDROID_KEY_ALIAS") ?: "yijeeb"
+                keyPassword System.getenv("ANDROID_KEY_PASSWORD")
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            if (keystorePath) {
+                signingConfig signingConfigs.release
+            } else {
+                println("ANDROID_KEYSTORE غير معرف — بناء غير موقّع للتطوير فقط")
+            }
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    implementation 'com.google.androidbrowserhelper:androidbrowserhelper:2.5.0'
+}

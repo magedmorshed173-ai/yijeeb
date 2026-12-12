@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- هوية يجيب الفيروزية — مطابقة لـmanifest.json -->
+    <color name="themeColor">#0D9488</color>
+    <color name="navColor">#042F2E</color>
+    <color name="bgColor">#042F2E</color>
+</resources>

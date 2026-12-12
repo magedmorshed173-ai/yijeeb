@@ -10,6 +10,7 @@ const security = require("./security");
 const push = require("./push");
 const metrics = require("./metrics");
 const rtc = require("./rtc");
+const twa = require("./twa");
 
 push.init();
 
@@ -35,6 +36,8 @@ app.use((req, res, next) => {
 });
 app.use(security.requireJson);
 app.use(express.json({ limit: "64kb" }));
+// TWA (WS-3.1): Digital Asset Links لتطبيق أندرويد — قبل التوجيه الثابت لضمان الأولوية
+app.get("/.well-known/assetlinks.json", twa.assetLinksHandler);
 // إصلاح: لا تخزين عميق للواجهة — إعادة تحقق عبر ETag (304 للملفات دون تغيير).
 // كان maxAge:1h يمنع المستخدمين من الحصول على تحديثات الواجهة فور نشرها.
 app.use(express.static(path.join(__dirname, "..", "app"), { etag: true, lastModified: true, setHeaders(res, p) {

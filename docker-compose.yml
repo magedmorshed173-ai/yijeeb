@@ -15,6 +15,8 @@ services:
     #   RTC_STUN: "stun:${TURN_DOMAIN}:3478"
     #   BACKUP_DIR: "/data/backups"
     #   STATS_KEY: ""
+    #   ANDROID_PACKAGE_NAME: "${ANDROID_PACKAGE_NAME:-app.yijeeb.twa}"
+    #   ANDROID_CERT_FINGERPRINTS: "${ANDROID_CERT_FINGERPRINTS:-}"
     #   METRICS_KEY: ""
 
   # ===== TURN ذاتي (نشر فعلي — WS-3.3) =====

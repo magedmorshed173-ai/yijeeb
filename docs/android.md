@@ -1,0 +1,123 @@
+# دليل أندرويد — TWA (WS-3.1)
+
+## نظرة عامة
+
+حزمة Yijeeb لأندرويد هي **Trusted Web Activity (TWA)**: غلاف أصيل يفتح نطاق يجيب
+داخل Chrome بنظام Trusted Web Activity — بلا شريط عنوان وبلا واجهة متصفح، مع
+أيقونة مُشغّل وشاشة بداية وهوية تطبيق كاملة. القرار المعماري (ADR-003): TWA أولًا
+منخفض التكلفة، والتغليف الأصيل (Kotlin/RN) عند الحاجة لكاميرا/إشعارات أصلية/مشاركة نظام.
+
+| يعطيك TWA | لا يعطيك بعد |
+|---|---|
+| أيقونة وفتح فوري من الشاشة الرئيسية | إشعارات أصلية بلا Chrome حيًا (Web Push يعمل عبره) |
+| التحقق من ملكية النطاق (assetlinks) | مشاركة نظام كاملة (intent filters) — قادمة |
+| Web Push/الإشعارات عبر Chrome نفسه | الوصول الأصيل للكاميرا/الملفات خارج الويب |
+| نشر على Play بمسار موثّق | — |
+
+## المتطلبات
+
+- JDK 17 (`java -version`)
+- Node 18+ (لـ Bubblewrap — يدير تنزيل Android SDK تلقائيًا عند أول بناء)
+- لتوزيع APK يدويًا على جهازك: `adb` (من platform-tools)
+
+## المسار السريع — Bubblewrap (موصى به)
+
+```bash
+# 1) حدد النطاق واستبدل العناصر النائبة تلقائيًا:
+YIJEEB_HOST=https://app.example.com ./scripts/build-android.sh
+
+# 2) عند أول تشغيل سيولّد مفتاح التوقيع ويسأل عن كلمات مرور — احفظها بسلامة:
+#    yijeeb-android.keystore (لا تضعه في git أبدًا)
+
+# الناتج: android/app-release-signed.apk
+```
+
+أو يدويًا:
+
+```bash
+npm i -g @bubblewrap/cli
+bubblewrap init --manifest=https://app.example.com/manifest.json
+bubblewrap build
+```
+
+> `android/twa-manifest.json` جاهز كتكوين مرجعي (Bubblewrap) — عدّل `packageId`
+> و`host` و`iconUrl` بنطاقك قبل البناء.
+
+## البناء اليدوي — Gradle
+
+```bash
+cd android
+gradle wrapper --gradle-version 8.7   # مرة واحدة محليًا
+export ANDROID_HOME=/path/to/android-sdk
+export ANDROID_KEYSTORE=/secure/path/yijeeb-android.keystore
+export ANDROID_KEYSTORE_PASSWORD=...
+export ANDROID_KEY_ALIAS=yijeeb
+export ANDROID_KEY_PASSWORD=...
+./gradlew assembleRelease
+# الناتج: app/build/outputs/apk/release/app-release.apk
+```
+
+الملفات الجاهزة في `android/`: manifest بـ `LauncherActivity` من `androidbrowserhelper`،
+أيقونات مُشغّل تكيفية مولدة من أيقونات PWA (`scripts/make-android-icons.py`)، شاشة بداية،
+وألوان الهوية الفيروزية.
+
+## استخراج بصمة SHA-256
+
+```bash
+# مفتاحك الخاص:
+keytool -list -v -keystore yijeeb-android.keystore -alias yijeeb | grep "SHA256:"
+
+# مفتاح Play App Signing (بعد النشر على Play): من Play Console →
+# الإصدار → تفاصيل الإصدار → مفتاح توقيع التطبيق → SHA-256
+```
+
+أضف **بصمتَي** المفتاح الخاص ومفتاح Play معًا في الخطوة التالية — التحديث من Play
+يعاد توقيعه بمفتاح Play، وبصمة واحدة ناقصة = رابط الملكية مكسور.
+
+## ربط النطاق (assetlinks)
+
+الخادم يخدم الملف ديناميكيًا من متغيرات البيئة (بلا ملفات ثابتة في المستودع):
+
+```bash
+# في .env:
+ANDROID_PACKAGE_NAME=app.yijeeb.twa
+ANDROID_CERT_FINGERPRINTS=AA:BB:..:FF,11:22:..:99   # بصمات مفصولة بفواصل
+```
+
+تحقق من الناتج ثم من التطبيق:
+
+```bash
+curl -s https://app.example.com/.well-known/assetlinks.json | python3 -m json.tool
+
+# على جهاز متصل:
+adb install android/app-release-signed.apk
+adb shell pm verify-app-links --re-verify app.yijeeb.twa
+adb shell pm get-app-links app.yijeeb.twa   # الحالة المطلوبة: verified
+```
+
+> بلا تهيئة يعيد الملف `[]` — JSON صالح دائمًا، والتحقق يفشل بهدوء حتى تضيف البصمات.
+> مدة التخزين ساعة واحدة: تغيير الشهادة ينتشر بسرعة.
+
+## الإشعارات
+
+- **الآن (TWA):** Web Push يعمل عبر Chrome/WebView داخل TWA تمامًا كالتثبيت من
+  المتصفح — اشتراك VAPID مباشر بلا وسيط (`server/push.js`).
+- **لاحقًا (تغليف أصيل):** إشعارات أصلية خلفية مستقرة حتى مع قتل Chrome —
+  جزء من الانتقال إلى Kotlin/RN في خارطة WS-3.1.
+
+## النشر على Google Play
+
+1. أنشئ AAB: `bubblewrap build --targetBundle` (أو `./gradlew bundleRelease`).
+2. Play Console → تطبيق جديد → سياسة خصوصية + تقييم محتوى + لقطات.
+3. النسخة المغلقة (internal testing) أولًا — تحقق من الروابط وassetlinks.
+4. أضف بصمة Play App Signing إلى `ANDROID_CERT_FINGERPRINTS` وأعد النشر.
+5. الإنتاج.
+
+## استكشاف الأخطاء
+
+| العرض | السبب الأرجح | الحل |
+|---|---|---|
+| التطبيق يفتح Custom Tab بشريط عنوان | assetlinks لم يُتحقق | راجع البصمات، `pm verify-app-links`، تأكد أن النطاق في `strings.xml` وmanifest يطابق المُشغّل |
+| الملف يعيد `[]` | متغيرات البيئة غير مضبوطة/غير منشورة | راجع `.env` وأعد نشر الخادم |
+| أيقونة تظهر مقصوصة | أيقونة بلا maskable | استخدم `icon-512-maskable.png` في bubblewrap (المضبوطة افتراضيًا) |
+| «App not installed» عند تثبيت فوق إصدار موقّع مختلف | توقيع مختلف | أزل القديم: `adb uninstall app.yijeeb.twa` |

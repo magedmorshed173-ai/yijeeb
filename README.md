@@ -9,7 +9,7 @@
 تطبيق دردشة عربي خفيف وسريع: شات نصي وصوتي، رسائل صوتية، ومكالمات فيديو — بلا بطء وبلا إعلانات.
 
 [![Landing](https://img.shields.io/badge/Landing-yijeeb.vercel.app-0D9488?style=for-the-badge&logo=vercel)](https://yijeeb.vercel.app)
-[![Tests](https://img.shields.io/badge/Tests-92%2F92%20%E2%9C%93-5EEAD4?style=for-the-badge&labelColor=0F766E)](#-الاختبارات)
+[![Tests](https://img.shields.io/badge/Tests-98%2F98%20%E2%9C%93-5EEAD4?style=for-the-badge&labelColor=0F766E)](#-الاختبارات)
 [![E2E](https://img.shields.io/badge/E2E-Playwright-5EEAD4?style=for-the-badge&labelColor=0F766E)](#-الاختبارات)
 [![SAST](https://img.shields.io/badge/SAST-CodeQL-5EEAD4?style=for-the-badge&labelColor=0F766E)](.github/workflows/codeql.yml)
 [![License](https://img.shields.io/badge/License-Proprietary-042F2E?style=for-the-badge)](LICENSE)
@@ -60,7 +60,7 @@
 | 🗓 | **وكيل الجدولة** | «جدول مهمة/إشعار/ملاحظة بعد ساعة» — موافقة مرتبطة ثم تنفيذ آمن عند الاستحقاق |
 | 📡 | **TURN/STUN ذاتي** | اعتماديات TURN REST دورية موقّعة (`RTC_TURN_SECRET`) + حزمة coturn جاهزة في Compose — [دليل النشر](docs/deploy.md) |
 | 📱 | **PWA** | قابل للتثبيت + عمل دون اتصال |
-| 🖥️ | **كل المنصات** | أندرويد (Termux) · iOS · ويندوز · لينكس · ماك · Docker — بسطر واحد |
+| 🖥️ | **كل المنصات** | أندرويد (TWA أصلي — [دليل البناء](docs/android.md) · Termux) · iOS · ويندوز · لينكس · ماك · Docker — بسطر واحد |
 | 🛡️ | **حماية الخادم** | Helmet + CSP + Rate limits + JWT |
 
 ## مساعد يجيب (الوكيل الذكي)
@@ -120,12 +120,14 @@ yijeeb/
 │   ├── backup.js       ← نسخ احتياطي متسق (VACUUM INTO) + تدوير
 │   ├── security.js     ← Helmet + Rate limits
 │   ├── push.js         ← Web Push VAPID
-│   ├── tests/          ← 41 اختبارًا (جلسات/2FA، ترقيم، نسخ، قصص E2EE، مراقبة، أجهزة، نقل المفاتيح)
+│   ├── twa.js          ← /.well-known/assetlinks.json — ربط حزمة أندرويد TWA
+│   ├── tests/          ← 47 اختبارًا (جلسات/2FA، ترقيم، نسخ، قصص E2EE، مراقبة، أجهزة، نقل المفاتيح، TWA)
 │   └── agents/         ← إطار الوكلاء الخادمي: 22 وكيلًا (سياسة ← موافقة ← تنفيذ ← تحقق ← تدقيق)
 │       ├── core/ · execution/ · verification/
 │       ├── tests/      ← 51 اختبارًا (node:test)
 │       └── examples/   ← 11 تدفقًا قابلة للتشغيل
 ├── e2e/                ← Playwright: تسجيل/جلسات/2FA/رقم أمان/وكلاء/نقل مفاتيح الأجهزة
+├── android/            ← حزمة TWA كاملة (gradle + bubblewrap + أيقونات تكيفية مولدة)
 ├── .github/workflows/  ← CI: اختبارات، i18n، أسرار، audit، دخان، E2E
 ├── render.yaml         ← نشر Render بضغطة
 ├── Dockerfile          ← صورة Docker لكل المنصات + docker-compose.yml
@@ -190,7 +192,7 @@ JWT_SECRET=$(node -e "console.log(require('crypto').randomBytes(48).toString('he
 
 ## الاختبارات
 
-**الخادم والوكلاء**: **92/92** ✓ — `npm test` في `server/`: 51 اختبار وكلاء (منها الجدولة الكاملة) + 41 اختبار خادمًا (جلسات/2FA 8، ترقيم 4، نسخ 3، قصص E2EE 4، مراقبة 1، TURN الدوري 4، إدارة الأجهزة 7، **نقل المفاتيح بين الأجهزة 10 بـ WebCrypto حقيقي**).
+**الخادم والوكلاء**: **98/98** ✓ — `npm test` في `server/`: 51 اختبار وكلاء (منها الجدولة الكاملة) + 47 اختبار خادمًا (جلسات/2FA 8، ترقيم 4، نسخ 3، قصص E2EE 4، مراقبة 1، TURN الدوري 4، إدارة الأجهزة 7، **نقل المفاتيح بين الأجهزة 10 بـ WebCrypto حقيقي**، **TWA/assetlinks 6**).
 
 **E2E متصفح**: Playwright/Chromium — تسجيل + رمز استعادة + قائمة الجلسات والأجهزة المرتبطة + **نقل مفاتيح الحساب بين متصفحين حقيقيين دون أي مطالبة** + تفعيل 2FA برمز TOTP + رقم الأمان/QR + وكلاء الخادم. **دخان HTTP**: 6/6 (قصص الجمهور المغلق + عدم تسريب المفاتيح، زوالية، إبطال الجلسة، CSP، `sw.js`).
 
@@ -209,7 +211,7 @@ JWT_SECRET=$(node -e "console.log(require('crypto').randomBytes(48).toString('he
 | **2** | **Chat MVP**: شات E2EE + مجموعات + مرفقات + صوتيات | ✅ |
 | **3** | مكالمات صوت وفيديو (WebRTC) | ✅ هذا الإصدار |
 | **+** | تشغيل على كل المنصات: Termux / ويندوز / لينكس / ماك / Docker + صفحة تحميل | ✅ |
-| **4** | تطبيقات أندرويد (TWA ثم React Native) + iOS PWA + متاجر | ⏳ التالية |
+| **4** | تطبيقات أندرويد (TWA ثم React Native) + iOS PWA + متاجر | ◐ بدأت — حزمة TWA كاملة ([دليل البناء](docs/android.md))؛ النشر على المتجر والإشعارات الأصلية متبقية |
 | **5** | تشفير متقدم (Double Ratchet) + رسائل مختفية | ⏳ |
 | **نشر** | Docker + coturn (TURN REST دوري) + نسخ احتياطي مجدول — [docs/deploy.md](docs/deploy.md) | ✅ |
 | **بحوث** | المسح التنافسي الشامل (15 منافسًا، مصفوفة ميزات، RICE/ICE، 74 مصدرًا) | ✅ [docs/competitive-analysis.md](docs/competitive-analysis.md) |

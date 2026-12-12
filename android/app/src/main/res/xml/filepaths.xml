@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- مسارات مزوّد الملفات — مجلد الملفات الخاصة للتطبيق -->
+<paths>
+    <files-path path="shared/" name="shared" />
+    <external-files-path path="shared/" name="external_shared" />
+</paths>

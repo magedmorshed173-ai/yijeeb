@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="appName">يجيب</string>
+    <!-- بيان الملكية المعاكس: التطبيق يصرّح بفتح هذا النطاق (استبدل بالنطاق فعليًا).
+         الاتجاه الآخر (النطاق → التطبيق) يخدمه /.well-known/assetlinks.json من الخادم. -->
+    <string name="asset_statements" translatable="false">
+        [{ "relation": ["delegate_permission/common.handle_all_urls"], "target": { "namespace": "web", "site": "https://app.yijeeb.example" } }]
+    </string>
+</resources>

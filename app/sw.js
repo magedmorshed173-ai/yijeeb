@@ -1,4 +1,4 @@
-const CACHE = "yijeeb-v8";
+const CACHE = "yijeeb-v9";
 // أصول التطبيق — تُطابق بتجاهل سلسلة الاستعلام (?v=) حتى لا تفوت نسخة مُسمّاة
 const ASSETS = ["/", "/index.html", "/style.css", "/app.js", "/i18n.js", "/crypto.js", "/vendor/qrcode.js", "/assistant.js", "/agents.js", "/manifest.json", "/icons/icon-192.png", "/icons/icon-512.png"];
 

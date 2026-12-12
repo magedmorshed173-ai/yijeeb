@@ -1,0 +1,39 @@
+{
+  "packageId": "app.yijeeb.twa",
+  "host": "https://app.yijeeb.example",
+  "name": "يجيب — دردشة خفيفة ومشفرة",
+  "launcherName": "يجيب",
+  "display": "standalone",
+  "themeColor": "#0D9488",
+  "themeColorDark": "#042F2E",
+  "navigationColor": "#042F2E",
+  "navigationColorDark": "#042F2E",
+  "navigationDividerColor": "#042F2E",
+  "navigationDividerColorDark": "#042F2E",
+  "backgroundColor": "#042F2E",
+  "enableNotifications": true,
+  "startUrl": "/",
+  "iconUrl": "https://app.yijeeb.example/icons/icon-512.png",
+  "maskableIconUrl": "https://app.yijeeb.example/icons/icon-512-maskable.png",
+  "splashScreenFadeOutDuration": 300,
+  "signingKey": { "path": "yijeeb-android.keystore", "alias": "yijeeb" },
+  "appVersionName": "1.0.0",
+  "appVersionCode": 1,
+  "shortcuts": [
+    {
+      "name": "افتح يجيب",
+      "short_name": "يجيب",
+      "url": "/",
+      "icons": [{ "url": "https://app.yijeeb.example/icons/icon-192.png", "sizes": "192x192" }]
+    }
+  ],
+  "generatorApp": "Bubblewrap",
+  "fallbackType": "customtabs",
+  "features": {
+    "locationDelegation": { "enabled": false },
+    "playBilling": { "enabled": false }
+  },
+  "enableSiteSettingsShortcut": true,
+  "isChromeOSOnly": false,
+  "webManifestUrl": "https://app.yijeeb.example/manifest.json"
+}

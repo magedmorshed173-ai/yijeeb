@@ -85,8 +85,27 @@ NODE_ENV=production JWT_SECRET=... DATA_DIR=/var/lib/yijeeb PORT=3000 \
   node server.js   # أو وحدة systemd تعيد التشغيل تلقائيًا
 ```
 
-## 8) مرجع متغيرات البيئة
+## 8) تطبيق أندرويد (TWA) — ربط النطاق
+
+حزمة الأندرويد في `android/` تتحقق من ملكية النطاق عبر `/.well-known/assetlinks.json`
+الذي يقدمه الخادم ديناميكيًا (البناء والتوقيع والتحقق: [docs/android.md](android.md)):
+
+```bash
+# في .env:
+ANDROID_PACKAGE_NAME=app.yijeeb.twa
+ANDROID_CERT_FINGERPRINTS=AA:BB:..:FF,11:22:..:99   # بصمات SHA-256 مفصولة بفواصل
+
+# ثم أعد النشر وتحقق:
+curl -s https://<نطاقك>/.well-known/assetlinks.json | python3 -m json.tool
+```
+
+- بلا تهيئة يعيد الملف `[]` (JSON صالح دائمًا — لا 404).
+- مدة التخزين ساعة واحدة، فتدوير الشهادة ينتشر بسرعة.
+- أضف بصمة المفتاح الخاص وبصمة Play App Signing معًا عند النشر على Play.
+
+## 9) مرجع متغيرات البيئة
 
 انظر `.env.example` — يغطي: `PORT`، `DATA_DIR`، `JWT_SECRET`، Web Push،
 `STATS_KEY`/`METRICS_KEY`، النسخ الاحتياطي (`BACKUP_*`)، الوكلاء (`AGENTS_*`)،
-الـRTC (`RTC_STUN`/`RTC_TURN`/`RTC_TURN_SECRET`/`RTC_TURN_TTL`)، وTWA.
+الـRTC (`RTC_STUN`/`RTC_TURN`/`RTC_TURN_SECRET`/`RTC_TURN_TTL`)،
+والأندرويد (`ANDROID_PACKAGE_NAME`/`ANDROID_CERT_FINGERPRINTS`).
