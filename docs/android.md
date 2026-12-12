@@ -25,6 +25,8 @@
 ```bash
 # 1) حدد النطاق ومعرّف الحزمة — السكربت يستبدل العناصر النائبة تلقائيًا
 #    (النطاق app.yijeeb.example والمعرّف app.yijeeb.twa في الـManifest والـGradle):
+#    يستبدل العنوان الكامل (default_url وtwa-manifest) واسم المضيف المجرد أيضًا
+#    (android:host في مرشح النوايا — إغفاله كان يفشّل تحقق App Links رغم نجاح البناء):
 YIJEEB_HOST=https://app.example.com ANDROID_PACKAGE_NAME=app.yijeeb.twa \
   ./scripts/build-android.sh
 

@@ -9,13 +9,25 @@
 تطبيق دردشة عربي خفيف وسريع: شات نصي وصوتي، رسائل صوتية، ومكالمات فيديو — بلا بطء وبلا إعلانات.
 
 [![Landing](https://img.shields.io/badge/Landing-yijeeb.vercel.app-0D9488?style=for-the-badge&logo=vercel)](https://yijeeb.vercel.app)
-[![Tests](https://img.shields.io/badge/Tests-98%2F98%20%E2%9C%93-5EEAD4?style=for-the-badge&labelColor=0F766E)](#-الاختبارات)
+[![Tests](https://img.shields.io/badge/Tests-101%2F101%20%E2%9C%93-5EEAD4?style=for-the-badge&labelColor=0F766E)](#-الاختبارات)
 [![E2E](https://img.shields.io/badge/E2E-Playwright-5EEAD4?style=for-the-badge&labelColor=0F766E)](#-الاختبارات)
 [![SAST](https://img.shields.io/badge/SAST-CodeQL-5EEAD4?style=for-the-badge&labelColor=0F766E)](.github/workflows/codeql.yml)
 [![License](https://img.shields.io/badge/License-Proprietary-042F2E?style=for-the-badge)](LICENSE)
 [![Status](https://img.shields.io/badge/Phase-Chat_%2B_Calls-5EEAD4?style=for-the-badge&labelColor=0F766E)](#-خطة-التطوير)
 
 </div>
+
+---
+
+## تجربة حية الآن (بيئة تجريبية)
+
+النظام منشور ويعمل فعليًا — افتحه مباشرة بلا أي تثبيت:
+
+- **الواجهة (PWA)**: <https://yijeeb-chat-67xi.zai-ai.site> — تسجيل، دخول، دردشة مشفرة، قصص، مساعد — من أي متصفح.
+- **تطبيق أندرويد (تجريبي)**: `Yijeeb-1.0.0-trial-debug.apk` — TWA موقّع بتوقيع debug ويشير إلى الرابط الحيّ أعلاه، وبصمة توقيعه منشورة في `/.well-known/assetlinks.json` فيتحقق الربط تلقائيًا (تشغيل بملء الشاشة بلا شريط عنوان). بناء نسختك: [docs/android.md](docs/android.md).
+- **تحقق حيّ مسجّل**: تسجيل مستخدمين + محادثة + رسالة مشفرة عبر Socket.IO + قراءة التاريخ — PASS على البيئة المنشورة.
+
+> **حدود البيئة التجريبية** (للتجربة لا للإنتاج): البيانات مؤقتة وتُفقد عند إعادة نشر البيئة؛ سر الجلسات يُولَّد عند كل إقلاع فتُبطل الجلسات القديمة؛ TURN غير مُعدّ فمكالمات الفيديو بين شبكتين مختلفتين قد لا تعمل خلف NAT صارم. للإنتاج: [docs/deploy.md](docs/deploy.md).
 
 ---
 

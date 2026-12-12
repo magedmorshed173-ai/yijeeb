@@ -31,3 +31,5 @@ android/app/build/
 android/app-release-signed.apk
 android/*.keystore
 android/keystore.properties
+.zcode-site/
+.zcode-site.json

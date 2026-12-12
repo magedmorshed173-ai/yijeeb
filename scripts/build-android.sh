@@ -16,12 +16,18 @@ cd "$ROOT"
 
 PKG="${ANDROID_PACKAGE_NAME:-app.yijeeb.twa}"
 PLACEHOLDER_HOST="https://app.yijeeb.example"
+# إصلاح: مرشح النوايا يعلن android:host بلا مخطط — استبدال العنوان الكامل وحده
+# كان يتركه على النطاق الوهمي فيفشل تحقق App Links رغم نجاح البناء
+PLACEHOLDER_HOSTNAME="app.yijeeb.example"
 PLACEHOLDER_PKG="app.yijeeb.twa"
 
 echo "== 1) عناصر النطاق ومعرّف الحزمة =="
 if [[ -n "${YIJEEB_HOST:-}" ]]; then
-  echo "   استبدال النطاق $PLACEHOLDER_HOST → $YIJEEB_HOST"
-  sed -i "s|$PLACEHOLDER_HOST|$YIJEEB_HOST|g" \
+  # اسم المضيف المجرد (بلا مخطط ولا مائل نهائي) لسمة android:host
+  HOST_NAME="${YIJEEB_HOST#http://}"; HOST_NAME="${HOST_NAME#https://}"; HOST_NAME="${HOST_NAME%%/*}"
+  if [[ -z "$HOST_NAME" ]]; then echo "✗ YIJEEB_HOST لا يحوي اسم مضيف صالحًا: $YIJEEB_HOST"; exit 1; fi
+  echo "   استبدال النطاق $PLACEHOLDER_HOST → $YIJEEB_HOST (وأسماء المضيف المجردة → $HOST_NAME)"
+  sed -i "s|$PLACEHOLDER_HOST|$YIJEEB_HOST|g; s|$PLACEHOLDER_HOSTNAME|$HOST_NAME|g" \
     android/app/src/main/AndroidManifest.xml \
     android/app/src/main/res/values/strings.xml \
     android/twa-manifest.json
