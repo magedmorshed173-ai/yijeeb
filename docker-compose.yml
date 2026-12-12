@@ -7,15 +7,40 @@ services:
       - "3000:3000"
     volumes:
       - yijeeb-data:/data
-    # اختياري: تجاوز الإعدادات — انظر .env.example
+    # اختياري: تجاوز الإعدادات — انظر .env.example (Compose يقرأ .env تلقائيًا)
     # environment:
     #   JWT_SECRET: "ضع-سرًا-عشوائيًا-طويلًا-هنا"
-    #   WEB_PUSH_PUBLIC_KEY: ""
-    #   WEB_PUSH_PRIVATE_KEY: ""
-    #   VAPID_SUBJECT: "mailto:chatyijeeb@gmail.com"
+    #   RTC_TURN_SECRET: "${RTC_TURN_SECRET}"
+    #   RTC_TURN: "turn:${TURN_DOMAIN}:3478?transport=udp,turns:${TURN_DOMAIN}:5349?transport=tcp"
+    #   RTC_STUN: "stun:${TURN_DOMAIN}:3478"
+    #   BACKUP_DIR: "/data/backups"
     #   STATS_KEY: ""
-    #   TWA_PACKAGE: "app.yijeeb.twa"
-    #   TWA_SHA256: ""
+    #   METRICS_KEY: ""
+
+  # ===== TURN ذاتي (نشر فعلي — WS-3.3) =====
+  # يمرر وسائط المكالمات فقط عند فشل الاتصال المباشر؛ الوسائط نفسها مشفرة
+  # DTLS-SRTP طرف-لطرف ولا يمر عبر هذا الخادم أي محتوى غير مشفر.
+  # يعمل بنمط use-auth-secret: نفس RTC_TURN_SECRET يوقّع الخادم به اعتماديات
+  # دورية عبر /api/rtc/config، ويتحقق منها coturn — لا اعتماديات ثابتة إطلاقًا.
+  coturn:
+    image: coturn/coturn:latest
+    container_name: yijeeb-coturn
+    restart: unless-stopped
+    command: >
+      -n
+      --realm=${TURN_DOMAIN:-example.com}
+      --listening-port=3478
+      --min-port=49160
+      --max-port=49200
+      --fingerprint
+      --use-auth-secret
+      --static-auth-secret=${RTC_TURN_SECRET:-please-change-this-secret-min-32-chars}
+      --no-multicast-peers
+      --no-cli
+    ports:
+      - "3478:3478/udp"
+      - "3478:3478/tcp"
+      - "49160-49200:49160-49200/udp"
 
 volumes:
   yijeeb-data:

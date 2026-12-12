@@ -8,6 +8,9 @@ const counters = {
   messages: 0,
   ws_connections: 0,
   auth_failures: 0,
+  devices_registered: 0,
+  device_revocations: 0,
+  rtc_configs: 0,
 };
 
 function inc(name, by = 1) {

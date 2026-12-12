@@ -144,6 +144,26 @@ async function openEnvelope(m) {
   } catch { return null; }
 }
 
+// ===== هوية الجهاز (WS-3.2 مزامنة الأجهزة) =====
+// معرّف ثابت لكل متصفح يُستخدم لتسجيل الجهاز وإدارته (عرض/فصل) في لوحة الأمان.
+function ensureDeviceId() {
+  let d = localStorage.getItem("yijeeb_device");
+  if (!d) {
+    d = (crypto.randomUUID ? crypto.randomUUID() : "d" + Date.now().toString(36) + Math.random().toString(36).slice(2, 10)).replace(/[^A-Za-z0-9_-]/g, "");
+    localStorage.setItem("yijeeb_device", d);
+  }
+  return d;
+}
+function deviceLabel() {
+  const ua = navigator.userAgent || "";
+  const browser = /Edg\//.test(ua) ? "Edge" : /OPR\//.test(ua) ? "Opera" : /Firefox\//.test(ua) ? "Firefox" : /Chrome\//.test(ua) ? "Chrome" : /Safari\//.test(ua) ? "Safari" : "";
+  const os = /Android/.test(ua) ? "Android" : /iPhone|iPad/.test(ua) ? "iOS" : /Windows/.test(ua) ? "Windows" : /Mac OS/.test(ua) ? "macOS" : /Linux/.test(ua) ? "Linux" : "";
+  return [browser, os].filter(Boolean).join(" · ") || "Web";
+}
+function devicePayload() {
+  return { id: ensureDeviceId(), name: deviceLabel(), platform: (navigator.platform || "").slice(0, 40) };
+}
+
 // ===== AUTH =====
 document.querySelectorAll(".tab").forEach((tab) => {
   tab.addEventListener("click", () => {
@@ -177,7 +197,7 @@ $("auth-form").addEventListener("submit", async (e) => {
       kp = await YijCrypto.genKeypair();
     }
     const path = isRegister ? "/api/auth/register" : "/api/auth/login";
-    const body = { username: $("username").value.trim(), password: $("password").value };
+    const body = { username: $("username").value.trim(), password: $("password").value, device: devicePayload() };
     if (isRegister) { body.publicKey = kp.publicKey; body.locale = state.locale; }
     let data = await api(path, { method: "POST", body: JSON.stringify(body) });
     // P0-2: إذا كانت 2FA مفعلة يُطلب رمز TOTP/استرداد قبل إصدار الجلسة
@@ -337,10 +357,11 @@ async function scanSafetyQr() {
   } catch { stopSafetyScan(); $("safety-result").textContent = t("safetyScanFail"); }
 }
 
-/* ================== P0-2: 2FA + الجلسات ================== */
+/* ================== P0-2: 2FA + الجلسات · WS-3.2: الأجهزة ================== */
 async function loadSecurityPanel() {
-  const box = $("twofa-box"), sess = $("sessions-box");
+  const dev = $("devices-box"), box = $("twofa-box"), sess = $("sessions-box");
   if (!box || !sess) return;
+  if (dev) dev.innerHTML = "";
   box.innerHTML = ""; sess.innerHTML = "";
   try {
     const me = await api("/api/auth/me");
@@ -351,6 +372,38 @@ async function loadSecurityPanel() {
     const { sessions } = await api("/api/auth/sessions");
     renderSessions(sess, sessions || []);
   } catch (e) { sess.appendChild(mkEl("p", "hint", t("connErr"))); }
+  try {
+    const { devices } = await api("/api/auth/devices");
+    renderDevices(dev, devices || []);
+  } catch (e) { if (dev) dev.appendChild(mkEl("p", "hint", t("connErr"))); }
+}
+
+function renderDevices(box, devices) {
+  if (!box) return;
+  box.innerHTML = "";
+  box.appendChild(mkEl("p", "hint", t("devicesTitle")));
+  if (!devices.length) { box.appendChild(mkEl("p", "hint", t("noDevices"))); return; }
+  for (const d of devices) {
+    const row = mkEl("div", "session-row");
+    const info = mkEl("div", "session-info");
+    info.appendChild(mkEl("b", null, d.name || t("sessionUnknown")));
+    const meta = [d.platform, new Date(d.last_seen_at).toLocaleString(state.locale)].filter(Boolean).join(" · ");
+    info.appendChild(mkEl("small", null, meta));
+    row.appendChild(info);
+    if (d.current) {
+      row.appendChild(mkEl("span", "session-badge", t("deviceCurrent")));
+    } else {
+      const b = mkEl("button", "ghost", t("deviceRevoke"));
+      b.onclick = async () => {
+        try {
+          const r = await api("/api/auth/devices/" + encodeURIComponent(d.id), { method: "DELETE" });
+          if (r && r.relogin) leaveApp(); else loadSecurityPanel();
+        } catch (err) { box.appendChild(mkEl("p", "hint", trError(err.message))); }
+      };
+      row.appendChild(b);
+    }
+    box.appendChild(row);
+  }
 }
 function render2faDisabled(box) {
   box.appendChild(mkEl("p", "hint", t("twoFaDisabled")));
@@ -413,7 +466,7 @@ function renderSessions(box, sessions) {
   for (const s of sessions) {
     const row = mkEl("div", "session-row");
     const info = mkEl("div", "session-info");
-    info.appendChild(mkEl("b", null, s.current ? t("sessionCurrent") : (s.user_agent || t("sessionUnknown"))));
+    info.appendChild(mkEl("b", null, s.current ? t("sessionCurrent") : (s.device_name || s.user_agent || t("sessionUnknown"))));
     info.appendChild(mkEl("small", null, new Date(s.created_at).toLocaleString(state.locale) + (s.ip ? " · " + s.ip : "")));
     row.appendChild(info);
     if (!s.current) {

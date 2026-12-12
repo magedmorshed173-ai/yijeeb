@@ -91,11 +91,33 @@ function publicUser(row) {
 }
 
 /* ================== رموز وجلسات ================== */
-function createSession(userId, req) {
+function createSession(userId, req, deviceId = null) {
   const id = crypto.randomUUID();
   const now = Date.now();
-  stmts.insertSession.run(id, userId, now, now, String(req.get("user-agent") || "").slice(0, 300), String(req.ip || ""));
+  stmts.insertSession.run(id, userId, now, now, String(req.get("user-agent") || "").slice(0, 300), String(req.ip || ""), deviceId);
   return id;
+}
+
+/* ================== الأجهزة (WS-3.2) ================== */
+const DEVICE_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
+// يُسجّل جهاز العميل عند التسجيل/الدخول ويُعيده إن كان صالحًا ونشطًا، وإلا null.
+// جهاز مُبطل لا يُعاد إحياؤه — حتى بإعادة الدخول من نفس المعرف.
+function resolveDevice(userId, body) {
+  const d = body && body.device;
+  if (!d || typeof d !== "object") return null;
+  if (typeof d.id !== "string" || !DEVICE_ID_RE.test(d.id)) return null;
+  const name = typeof d.name === "string" ? d.name.slice(0, 80) : "";
+  const platform = typeof d.platform === "string" ? d.platform.slice(0, 40) : "";
+  const now = Date.now();
+  const existing = stmts.getDeviceForUser.get(d.id, userId);
+  if (existing) {
+    if (existing.revoked_at) return null;
+    stmts.touchDevice.run(name, platform, now, d.id, userId);
+    return d.id;
+  }
+  stmts.insertDevice.run(d.id, userId, name, platform, now, now);
+  metrics.inc("devices_registered");
+  return d.id;
 }
 function signToken(user, jti = null) {
   // إصلاح H-05: الرمز مختوم بإصدار token_version — رفع الإصدار يقتل كل الجلسات القديمة فورًا
@@ -153,7 +175,8 @@ router.post("/register", async (req, res) => {
     return res.status(409).json({ error: "username taken" });
   }
   const user = stmts.findUserById.get(info.lastInsertRowid);
-  const jti = createSession(user.id, req);
+  const deviceId = resolveDevice(user.id, req.body);
+  const jti = createSession(user.id, req, deviceId);
   res.json({ token: signToken(user, jti), user: publicUser(user) });
 });
 
@@ -173,7 +196,7 @@ router.post("/login", async (req, res) => {
     if (!code) return res.json({ totp_required: true, user });
     if (!verifySecondFactor(row, code)) return res.status(401).json({ error: "invalid 2fa code" });
   }
-  const jti = createSession(row.id, req);
+  const jti = createSession(row.id, req, resolveDevice(row.id, req.body));
   res.json({ token: signToken(user, jti), user });
 });
 
@@ -221,6 +244,8 @@ router.get("/sessions", authRequired, (req, res) => {
     sessions: rows.map((s) => ({
       id: s.id, created_at: s.created_at, last_seen_at: s.last_seen_at,
       user_agent: s.user_agent, ip: s.ip,
+      device_id: s.device_id || null,
+      device_name: s.device_name || null,
       current: req.auth.jti === s.id,
     })),
   });
@@ -231,6 +256,28 @@ router.delete("/sessions/:id", authRequired, (req, res) => {
   const r = stmts.revokeSession.run(Date.now(), id, req.user.id);
   if (!r.changes) return res.status(404).json({ error: "session not found" });
   res.json({ ok: true, relogin: req.auth.jti === id });
+});
+
+/* ================== إدارة الأجهزة (WS-3.2) ================== */
+router.get("/devices", authRequired, (req, res) => {
+  const rows = stmts.listDevices.all(req.user.id);
+  const cur = req.auth.jti ? stmts.getSession.get(req.auth.jti) : null;
+  const curId = cur ? cur.device_id : null;
+  res.json({
+    devices: rows.map((d) => ({ ...d, current: !!curId && d.id === curId })),
+  });
+});
+
+// فصل جهاز: يُبطل الجهاز وجميع جلساته — الجهاز الحالي = خروج فوري
+router.delete("/devices/:id", authRequired, (req, res) => {
+  const id = String(req.params.id || "");
+  const r = stmts.revokeDevice.run(Date.now(), id, req.user.id);
+  if (!r.changes) return res.status(404).json({ error: "device not found" });
+  const cur = req.auth.jti ? stmts.getSession.get(req.auth.jti) : null;
+  const isCurrentDevice = !!(cur && cur.device_id === id);
+  stmts.deleteSessionsForDevice.run(req.user.id, id);
+  metrics.inc("device_revocations");
+  res.json({ ok: true, relogin: isCurrentDevice });
 });
 
 /* ================== 2FA / TOTP (P0-2) ================== */
@@ -298,4 +345,4 @@ router.delete("/key-backup", authRequired, (req, res) => {
   res.json({ ok: true });
 });
 
-module.exports = { router, verifyToken, JWT_SECRET, authRequired, sessionValid, generateTotpCode };
+module.exports = { router, verifyToken, JWT_SECRET, authRequired, sessionValid, generateTotpCode, resolveDevice };

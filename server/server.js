@@ -9,6 +9,7 @@ const { router: authRouter, verifyToken, authRequired, sessionValid } = require(
 const security = require("./security");
 const push = require("./push");
 const metrics = require("./metrics");
+const rtc = require("./rtc");
 
 push.init();
 
@@ -82,20 +83,12 @@ app.get("/metrics", (req, res) => {
   res.json(metrics.snapshot());
 });
 
-// ===== إعدادات WebRTC (إصلاح L-10) — TURN/STUN من البيئة بدل خدمات عامة ثابتة =====
+// ===== إعدادات WebRTC (إصلاح L-10) — TURN/STUN ذاتي من البيئة بلا خدمات عامة ثابتة =====
+// مع RTC_TURN_SECRET: اعتماديات TURN REST دورية موقّعة (متطابقة مع coturn --use-auth-secret)
 app.get("/api/rtc/config", authRequired, (req, res) => {
-  const stun = (process.env.RTC_STUN || "stun:stun.cloudflare.com:3478")
-    .split(",").map((s) => s.trim()).filter(Boolean);
-  const iceServers = [{ urls: stun }];
-  const turn = (process.env.RTC_TURN || "").split(",").map((s) => s.trim()).filter(Boolean);
-  if (turn.length && process.env.RTC_TURN_USERNAME && process.env.RTC_TURN_CREDENTIAL) {
-    iceServers.push({
-      urls: turn,
-      username: process.env.RTC_TURN_USERNAME,
-      credential: process.env.RTC_TURN_CREDENTIAL,
-    });
-  }
-  res.json({ iceServers });
+  metrics.inc("rtc_configs");
+  const { iceServers, mode, expiresAt } = rtc.iceServersFromEnv(req.user.id);
+  res.json({ iceServers, mode, ...(expiresAt ? { expiresAt } : {}) });
 });
 
 // ===== المرفقات =====

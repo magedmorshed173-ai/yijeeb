@@ -87,10 +87,11 @@ function totp(secret) {
       body: JSON.stringify({ type: "dm", members: [uname + "_peer"] }),
     });
 
-    // الجلسات + لوحة الأمان
+    // الجلسات + لوحة الأمان + الأجهزة المرتبطة (WS-3.2)
     await page.click("#settings-btn");
     await page.click("#security-details summary");
     await page.waitForFunction(() => document.querySelector("#sessions-box")?.textContent.includes("هذا الجهاز"));
+    await page.waitForFunction(() => document.querySelector("#devices-box")?.textContent.includes("الجهاز الحالي"));
     await page.waitForSelector("#twofa-box button");
 
     // رقم الأمان/QR للمحادثة الخاصة

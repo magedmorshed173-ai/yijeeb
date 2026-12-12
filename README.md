@@ -9,7 +9,7 @@
 تطبيق دردشة عربي خفيف وسريع: شات نصي وصوتي، رسائل صوتية، ومكالمات فيديو — بلا بطء وبلا إعلانات.
 
 [![Landing](https://img.shields.io/badge/Landing-yijeeb.vercel.app-0D9488?style=for-the-badge&logo=vercel)](https://yijeeb.vercel.app)
-[![Tests](https://img.shields.io/badge/Tests-71%2F71%20%E2%9C%93-5EEAD4?style=for-the-badge&labelColor=0F766E)](#-الاختبارات)
+[![Tests](https://img.shields.io/badge/Tests-82%2F82%20%E2%9C%93-5EEAD4?style=for-the-badge&labelColor=0F766E)](#-الاختبارات)
 [![E2E](https://img.shields.io/badge/E2E-Playwright-5EEAD4?style=for-the-badge&labelColor=0F766E)](#-الاختبارات)
 [![SAST](https://img.shields.io/badge/SAST-CodeQL-5EEAD4?style=for-the-badge&labelColor=0F766E)](.github/workflows/codeql.yml)
 [![License](https://img.shields.io/badge/License-Proprietary-042F2E?style=for-the-badge)](LICENSE)
@@ -36,6 +36,7 @@
 | 🔐 | **تشفير طرف-لطرف** | ECDH P-256 + HKDF + AES-256-GCM — الخادم لا يرى المحتوى أبدًا |
 | 🛡️ | **رقم الأمان + QR** | بصمة SHA-256 للمفتاحين، عرض ومسح QR، وتحقق يدوي قبل الثقة |
 | 🔐 | **2FA + إدارة الجلسات** | TOTP + رموز استرداد، إبطال أي جهاز، وتسجيل خروج بعد تغيير كلمة المرور |
+| 📱 | **إدارة الأجهزة المرتبطة** | سجل لكل جهاز + فصل أي جهاز يبطل جلساته فورًا (أساس المزامنة المتعددة) |
 | 💾 | **نسخ احتياطي** | `VACUUM INTO` متسق + تدوير + جدولة يومية اختيارية |
 | 📄 | **ترقيم مؤشري** | «تحميل أقدم» للسجل بلا OFFSET مكلف |
 | 💬 | **محادثات خاصة** | مفاتيح مشتقة لحظيًا بين الطرفين |
@@ -57,7 +58,7 @@
 | 🌍 | **i18n** | عربي / English / Français |
 | ✦ | **مساعد يجيب الذكي** | وكيل محاكم داخل العميل — انظر قسم «مساعد يجيب» أدناه |
 | 🗓 | **وكيل الجدولة** | «جدول مهمة/إشعار/ملاحظة بعد ساعة» — موافقة مرتبطة ثم تنفيذ آمن عند الاستحقاق |
-| 📡 | **TURN/STUN ذاتي** | إعدادات WebRTC من البيئة (`RTC_*`) — بلا خدمات عامة ثابتة |
+| 📡 | **TURN/STUN ذاتي** | اعتماديات TURN REST دورية موقّعة (`RTC_TURN_SECRET`) + حزمة coturn جاهزة في Compose — [دليل النشر](docs/deploy.md) |
 | 📱 | **PWA** | قابل للتثبيت + عمل دون اتصال |
 | 🖥️ | **كل المنصات** | أندرويد (Termux) · iOS · ويندوز · لينكس · ماك · Docker — بسطر واحد |
 | 🛡️ | **حماية الخادم** | Helmet + CSP + Rate limits + JWT |
@@ -189,9 +190,9 @@ JWT_SECRET=$(node -e "console.log(require('crypto').randomBytes(48).toString('he
 
 ## الاختبارات
 
-**الخادم والوكلاء**: **71/71** ✓ — `npm test` في `server/`: 51 اختبار وكلاء (منها الجدولة الكاملة) + 20 اختبار خادمًا (جلسات/2FA/رموز استرداد 8، ترقيم 4، نسخ 3، قصص E2EE 4، مراقبة 1).
+**الخادم والوكلاء**: **82/82** ✓ — `npm test` في `server/`: 51 اختبار وكلاء (منها الجدولة الكاملة) + 31 اختبار خادمًا (جلسات/2FA 8، ترقيم 4، نسخ 3، قصص E2EE 4، مراقبة 1، TURN الدوري 4، إدارة الأجهزة 7).
 
-**E2E متصفح**: Playwright/Chromium — تسجيل + رمز استعادة + قائمة الجلسات + تفعيل 2FA برمز TOTP + رقم الأمان/QR + وكلاء الخادم. **دخان HTTP**: 6/6 (قصص الجمهور المغلق + عدم تسريب المفاتيح، زوالية، إبطال الجلسة، CSP، `sw.js`).
+**E2E متصفح**: Playwright/Chromium — تسجيل + رمز استعادة + قائمة الجلسات والأجهزة المرتبطة + تفعيل 2FA برمز TOTP + رقم الأمان/QR + وكلاء الخادم. **دخان HTTP**: 6/6 (قصص الجمهور المغلق + عدم تسريب المفاتيح، زوالية، إبطال الجلسة، CSP، `sw.js`).
 
 ## نقاط حرجة
 
@@ -210,6 +211,7 @@ JWT_SECRET=$(node -e "console.log(require('crypto').randomBytes(48).toString('he
 | **+** | تشغيل على كل المنصات: Termux / ويندوز / لينكس / ماك / Docker + صفحة تحميل | ✅ |
 | **4** | تطبيقات أندرويد (TWA ثم React Native) + iOS PWA + متاجر | ⏳ التالية |
 | **5** | تشفير متقدم (Double Ratchet) + رسائل مختفية | ⏳ |
+| **نشر** | Docker + coturn (TURN REST دوري) + نسخ احتياطي مجدول — [docs/deploy.md](docs/deploy.md) | ✅ |
 | **بحوث** | المسح التنافسي الشامل (15 منافسًا، مصفوفة ميزات، RICE/ICE، 74 مصدرًا) | ✅ [docs/competitive-analysis.md](docs/competitive-analysis.md) |
 | **جودة** | مراجعة الكود v3.0: 40 نتيجة (3 حرجة، 2 عالية، 13 متوسطة، 18 منخفضة، 4 معلوماتية) — 36 إصلاحًا + تنفيذ P0 مع 62 اختبارًا | ✅ [docs/code-review.md](docs/code-review.md) |
 | **P0** | أولويات P0: رقم الأمان/QR، 2FA وجلسات، ترقيم مؤشري، نسخ احتياطي، CI/E2E/SAST/SBOM | ✅ |

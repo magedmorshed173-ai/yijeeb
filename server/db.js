@@ -141,6 +141,19 @@ CREATE TABLE IF NOT EXISTS totp_recovery (
   used_at INTEGER,
   PRIMARY KEY (user_id, code_hash)
 );
+-- مزامنة الأجهزة (WS-3.2 الأساس): سجل لكل جهاز مسجّل لكل مستخدم.
+-- المفتاح الأساسي مزدوج لأن نفس المتصفح قد يسجّل الدخول لحسابين مختلفين.
+CREATE TABLE IF NOT EXISTS devices (
+  id TEXT NOT NULL,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  name TEXT DEFAULT '',
+  platform TEXT DEFAULT '',
+  created_at INTEGER NOT NULL,
+  last_seen_at INTEGER NOT NULL,
+  revoked_at INTEGER,
+  PRIMARY KEY (id, user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_devices_user ON devices(user_id, revoked_at);
 `);
 
 // ترحيل H-05: إصدار الرموز — تغيير كلمة المرور يرفع الإصدار فتُرفض كل الجلسات القديمة
@@ -150,6 +163,8 @@ catch (e) { /* العمود موجود مسبقًا — لا شيء */ }
 // ترحيل P0-2: 2FA (TOTP) — سر مؤقت حتى التفعيل، وعلم التفعيل
 try { db.exec("ALTER TABLE users ADD COLUMN totp_secret TEXT"); } catch { /* موجود */ }
 try { db.exec("ALTER TABLE users ADD COLUMN totp_enabled INTEGER NOT NULL DEFAULT 0"); } catch { /* موجود */ }
+// ترحيل WS-3.2: ربط كل جلسة بجهازها — إبطال الجهاز يبطل جلساته كلها
+try { db.exec("ALTER TABLE sessions ADD COLUMN device_id TEXT"); } catch { /* موجود */ }
 
 // ===== استعلامات جاهزة =====
 const stmts = {
@@ -297,14 +312,16 @@ const stmts = {
   bumpTokenVersion: db.prepare(`UPDATE users SET token_version = token_version + 1 WHERE id = ?`),
   /* ---------------- الجلسات (P0-2) ---------------- */
   insertSession: db.prepare(
-    `INSERT INTO sessions (id, user_id, created_at, last_seen_at, user_agent, ip) VALUES (?, ?, ?, ?, ?, ?)`
+    `INSERT INTO sessions (id, user_id, created_at, last_seen_at, user_agent, ip, device_id) VALUES (?, ?, ?, ?, ?, ?, ?)`
   ),
   getSession: db.prepare(`SELECT * FROM sessions WHERE id = ?`),
   touchSession: db.prepare(`UPDATE sessions SET last_seen_at = ? WHERE id = ?`),
   revokeSession: db.prepare(`UPDATE sessions SET revoked_at = ? WHERE id = ? AND user_id = ? AND revoked_at IS NULL`),
   listSessions: db.prepare(
-    `SELECT id, created_at, last_seen_at, user_agent, ip, revoked_at FROM sessions
-     WHERE user_id = ? AND revoked_at IS NULL ORDER BY created_at DESC LIMIT 50`
+    `SELECT s.id, s.created_at, s.last_seen_at, s.user_agent, s.ip, s.revoked_at,
+            d.name AS device_name, d.platform AS device_platform
+     FROM sessions s LEFT JOIN devices d ON d.id = s.device_id AND d.user_id = s.user_id
+     WHERE s.user_id = ? AND s.revoked_at IS NULL ORDER BY s.created_at DESC LIMIT 50`
   ),
   deleteSessionsForUser: db.prepare(`DELETE FROM sessions WHERE user_id = ?`),
   /* ---------------- 2FA / TOTP (P0-2) ---------------- */
@@ -315,6 +332,25 @@ const stmts = {
   getRecoveryCode: db.prepare(`SELECT * FROM totp_recovery WHERE user_id = ? AND code_hash = ? AND used_at IS NULL`),
   useRecoveryCode: db.prepare(`UPDATE totp_recovery SET used_at = ? WHERE user_id = ? AND code_hash = ? AND used_at IS NULL`),
   clearRecoveryCodes: db.prepare(`DELETE FROM totp_recovery WHERE user_id = ?`),
+  /* ---------------- الأجهزة (WS-3.2) ---------------- */
+  insertDevice: db.prepare(
+    `INSERT OR IGNORE INTO devices (id, user_id, name, platform, created_at, last_seen_at)
+     VALUES (?, ?, ?, ?, ?, ?)`
+  ),
+  // لا تُبعث جهازًا مُبطلاً — الشرط revoked_at IS NULL يمنع الإحياء الصامت
+  touchDevice: db.prepare(
+    `UPDATE devices SET name = ?, platform = ?, last_seen_at = ?
+     WHERE id = ? AND user_id = ? AND revoked_at IS NULL`
+  ),
+  getDeviceForUser: db.prepare(`SELECT * FROM devices WHERE id = ? AND user_id = ?`),
+  listDevices: db.prepare(
+    `SELECT id, name, platform, created_at, last_seen_at FROM devices
+     WHERE user_id = ? AND revoked_at IS NULL ORDER BY last_seen_at DESC LIMIT 50`
+  ),
+  revokeDevice: db.prepare(
+    `UPDATE devices SET revoked_at = ? WHERE id = ? AND user_id = ? AND revoked_at IS NULL`
+  ),
+  deleteSessionsForDevice: db.prepare(`DELETE FROM sessions WHERE user_id = ? AND device_id = ?`),
 };
 
 // ===== واجهات عامة =====
