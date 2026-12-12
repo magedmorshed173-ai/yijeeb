@@ -1,3 +1,9 @@
 app/
 server/
+e2e/
+scripts/
+docs/
+.github/
 render.yaml
+Dockerfile
+docker-compose.yml

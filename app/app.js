@@ -12,6 +12,8 @@ const state = {
   online: new Set(),
   replyTo: null,
   locale: localStorage.getItem("yijeeb_locale") || "ar",
+  keyWrapSynced: false, // WS-3.2b: مزامنة تغليفات المفاتيح — مرة واحدة لكل جلسة
+  keyTransferDone: false, // WS-3.2b: هذا الجهاز استلم مفاتيح الحساب من جهاز آخر
 };
 window.state = state;
 applyI18n(state.locale);
@@ -78,6 +80,39 @@ function fmtSize(b) {
   return (b / 1024 / 1024).toFixed(1) + " MB";
 }
 function fmtDur(s) { return Math.floor(s / 60) + ":" + String(Math.round(s % 60)).padStart(2, "0"); }
+function mkEl(tag, cls, txt) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (txt !== undefined) e.textContent = txt;
+  return e;
+}
+// QR محلي (المكتبة في /vendor/qrcode.js) — بلا خدمات خارجية
+function qrDataUrl(text, size = 200) {
+  try {
+    if (typeof qrcode !== "function") return "";
+    const qr = qrcode(0, "M");
+    qr.addData(String(text));
+    qr.make();
+    const count = qr.getModuleCount();
+    const cell = Math.max(2, Math.floor(size / count));
+    const px = cell * count;
+    const canvas = document.createElement("canvas");
+    canvas.width = px; canvas.height = px;
+    const ctx = canvas.getContext("2d");
+    ctx.fillStyle = "#ffffff"; ctx.fillRect(0, 0, px, px);
+    ctx.fillStyle = "#042F2E";
+    for (let y = 0; y < count; y++) {
+      for (let x = 0; x < count; x++) {
+        if (qr.isDark(y, x)) ctx.fillRect(x * cell, y * cell, cell, cell);
+      }
+    }
+    return canvas.toDataURL("image/png");
+  } catch { return ""; }
+}
+function formatSafety(hex) {
+  const s = String(hex || "");
+  return s ? s.slice(0, 40).toUpperCase().match(/.{1,5}/g).join(" ") : "—";
+}
 function urlB64ToUint8Array(b64) {
   const pad = "=".repeat((4 - (b64.length % 4)) % 4);
   const base64 = (b64 + pad).replace(/-/g, "+").replace(/_/g, "/");
@@ -87,6 +122,9 @@ function trError(m) {
   const map = {
     "wrong credentials": "errWrongCreds", "username taken": "errNameTaken",
     "too many attempts": "errMany", "unauthorized": "errSession",
+    "invalid 2fa code": "twoFaWrong", "2FA already enabled": "twoFaAlready",
+    "run setup first": "twoFaSetupFirst", "2FA not enabled": "twoFaNotEnabled",
+    "session not found": "sessionNotFound",
   };
   if (map[m]) return t(map[m]);
   if (m.includes("bad username")) return t("errName");
@@ -106,6 +144,75 @@ async function openEnvelope(m) {
     state.envCache.set(m.id, env);
     return env;
   } catch { return null; }
+}
+
+// ===== هوية الجهاز (WS-3.2 مزامنة الأجهزة) =====
+// معرّف ثابت لكل متصفح يُستخدم لتسجيل الجهاز وإدارته (عرض/فصل) في لوحة الأمان.
+function ensureDeviceId() {
+  let d = localStorage.getItem("yijeeb_device");
+  if (!d) {
+    d = (crypto.randomUUID ? crypto.randomUUID() : "d" + Date.now().toString(36) + Math.random().toString(36).slice(2, 10)).replace(/[^A-Za-z0-9_-]/g, "");
+    localStorage.setItem("yijeeb_device", d);
+  }
+  return d;
+}
+function deviceLabel() {
+  const ua = navigator.userAgent || "";
+  const browser = /Edg\//.test(ua) ? "Edge" : /OPR\//.test(ua) ? "Opera" : /Firefox\//.test(ua) ? "Firefox" : /Chrome\//.test(ua) ? "Chrome" : /Safari\//.test(ua) ? "Safari" : "";
+  const os = /Android/.test(ua) ? "Android" : /iPhone|iPad/.test(ua) ? "iOS" : /Windows/.test(ua) ? "Windows" : /Mac OS/.test(ua) ? "macOS" : /Linux/.test(ua) ? "Linux" : "";
+  return [browser, os].filter(Boolean).join(" · ") || "Web";
+}
+// WS-3.2b: زوج مفاتيح للجهاز نفسه — مستقل عن هوية الحساب، يبقى محليًا في
+// IndexedDB ولا يغادر المتصفح. مفتاحه العام يسجّل لدى الخادم ليُستخدم مقام
+// تغليف مفاتيح الحساب بين أجهزة المالك (النقل من جهاز إلى جهاز).
+async function ensureDeviceKeypair() {
+  let kp = null;
+  try { kp = await idbGet("deviceKeypair"); } catch { /* */ }
+  if (!kp || !kp.publicKey || !kp.privateKey) {
+    try { kp = await YijCrypto.genKeypair(); await idbPut("deviceKeypair", kp); }
+    catch { return null; }
+  }
+  return kp;
+}
+async function devicePayload() {
+  const kp = await ensureDeviceKeypair();
+  return { id: ensureDeviceId(), name: deviceLabel(), platform: (navigator.platform || "").slice(0, 40), public_key: kp ? kp.publicKey : null };
+}
+
+// WS-3.2b (المرسل): يغلّف مفاتيح الحساب إلى كل جهاز آخر مسجّل للمالك.
+// الحمولة معتمة للمخدم: ECDH(جهاز المرسل، جهاز المستقبل) + AES-GCM.
+async function syncDeviceKeys() {
+  if (!state.myKeys || state.keyWrapSynced) return;
+  try {
+    const devKp = await ensureDeviceKeypair();
+    if (!devKp) return;
+    const { devices } = await api("/api/auth/devices");
+    const targets = (devices || []).filter((d) => !d.current && d.device_public_key);
+    for (const d of targets) {
+      const payload = await YijCrypto.wrapForDevice(devKp.privateKey, devKp.publicKey, d.device_public_key, JSON.stringify(state.myKeys));
+      await api("/api/auth/devices/key-wrap", { method: "POST", body: JSON.stringify({ deviceId: d.id, fromDeviceId: ensureDeviceId(), payload }) });
+    }
+    if (targets.length) state.keyWrapSynced = true;
+  } catch { /* النقل ليس شرطًا للعمل — رمز الاستعادة يبقى المسار الاحتياطي */ }
+}
+
+// WS-3.2b (المستقبل): يفكّ مفاتيح الحساب المغلّفة لهذا الجهاز — بدل مطالبة
+// رمز الاستعادة. يُرفض أي شيء لا يطابق المفتاح العام للهوية على الخادم.
+async function tryDeviceKeyTransfer(serverPk) {
+  if (!serverPk) return false;
+  try {
+    const devKp = await ensureDeviceKeypair();
+    if (!devKp) return false;
+    const r = await api("/api/auth/devices/key-wrap", { method: "GET" }).catch(() => null);
+    if (!r || !r.payload) return false;
+    const keys = JSON.parse(await YijCrypto.unwrapFromDevice(r.payload, devKp.privateKey));
+    if (!keys || typeof keys.publicKey !== "string" || typeof keys.privateKey !== "string") return false;
+    if (keys.publicKey !== serverPk) return false; // مفاتيح لا تطابق هوية الخادم = رفض
+    state.myKeys = keys;
+    await idbPut("myKeypair", keys);
+    state.keyTransferDone = true;
+    return true;
+  } catch { return false; }
 }
 
 // ===== AUTH =====
@@ -128,23 +235,56 @@ $("auth-form").addEventListener("submit", async (e) => {
   localStorage.setItem("yijeeb_locale", state.locale);
   applyI18n(state.locale);
   try {
-    const kp = await YijCrypto.genKeypair();
-    state.myKeys = kp;
-    await idbPut("myKeypair", kp);
-    const path = state.mode === "login" ? "/api/auth/login" : "/api/auth/register";
-    const body = { username: $("username").value.trim(), password: $("password").value };
-    if (state.mode === "register") { body.publicKey = kp.publicKey; body.locale = state.locale; }
-    const data = await api(path, { method: "POST", body: JSON.stringify(body) });
+    // إصلاح حرج: كان المفتاح يُولَّد ويُستبدل محليًا عند كل دخول قبل التحقق من كلمة المرور —
+    // فيفقد المستخدم العائد مفتاحه الخاص (المطابق للمفتاح العام على الخادم) ولا يستطيع
+    // فك رسائله القديمة ولا يستطيع الآخرون فك رسائله الجديدة. الآن: المفتاح يُولَّد للتسجيل فقط،
+    // والدخول يحمّل المفتاح المحلي؛ إن غاب أو اختلف عن المفتاح العام للخادم يُطلب
+    // الاستعادة برمز الاستعادة (أو تدوير المفتاح بكلمة المرور).
+    const isRegister = state.mode === "register";
+    let kp = null;
+    if (isRegister) {
+      // يُولَّد في الذاكرة فقط — لا يُكتب محليًا قبل نجاح التسجيل (حتى لا يُستبدل
+      // مفتاح حساب آخر على المتصفح نفسه عند فشل الاسم المحجوز)
+      kp = await YijCrypto.genKeypair();
+    }
+    const path = isRegister ? "/api/auth/register" : "/api/auth/login";
+    const body = { username: $("username").value.trim(), password: $("password").value, device: await devicePayload() };
+    if (isRegister) { body.publicKey = kp.publicKey; body.locale = state.locale; }
+    let data = await api(path, { method: "POST", body: JSON.stringify(body) });
+    // P0-2: إذا كانت 2FA مفعلة يُطلب رمز TOTP/استرداد قبل إصدار الجلسة
+    if (data && data.totp_required) {
+      const code = prompt(t("twoFaPrompt"));
+      if (!code) throw new Error(t("twoFaRequired"));
+      data = await api(path, { method: "POST", body: JSON.stringify({ ...body, code: String(code).trim() }) });
+    }
     state.token = data.token;
     state.user = data.user;
     localStorage.setItem("yijeeb_token", data.token);
-    if (state.mode === "register") {
+    if (isRegister) {
+      state.myKeys = kp;
+      await idbPut("myKeypair", kp);
       const code = YijCrypto.generateRecoveryCode();
       const backup = await YijCrypto.createKeyBackup(code, kp);
       await api("/api/auth/key-backup", { method: "POST", body: JSON.stringify(backup) });
       showRecoveryCode(code);
-    } else if (!state.myKeys) {
-      await promptRestore();
+    } else {
+      const local = await idbGet("myKeypair");
+      const serverPk = data.user && data.user.public_key;
+      if (!local || !serverPk || local.publicKey !== serverPk) {
+        // WS-3.2b: جهاز بلا هوية محلية — جرّب أولًا النقل المشفّر من جهاز آخر
+        // لنفس الحساب (لا مطالبة برمز الاستعادة إن نجح)
+        const transferred = await tryDeviceKeyTransfer(serverPk);
+        if (!transferred) {
+          const restored = await promptRestore(serverPk);
+          if (!restored || !state.myKeys || !serverPk || state.myKeys.publicKey !== serverPk) {
+            localStorage.removeItem("yijeeb_token");
+            state.token = null;
+            throw new Error(t("restoreFail"));
+          }
+        }
+      } else {
+        state.myKeys = local;
+      }
     }
     await enterApp();
   } catch (err) {
@@ -168,21 +308,39 @@ function showRecoveryCode(code) {
   $("confirm-recovery").onclick = () => $("recovery-modal").classList.add("hidden");
 }
 
-async function promptRestore() {
+async function promptRestore(serverPublicKey) {
   const code = prompt(t("restoreQ"));
-  if (!code) {
-    const kp = await YijCrypto.genKeypair();
+  if (code) {
+    try {
+      const backup = await api("/api/auth/key-backup");
+      const keys = await YijCrypto.restoreFromBackup(code.trim(), backup);
+      // إصلاح: التحقق من أن المفتاح المستعاد يطابق المفتاح العام على الخادم —
+      // رمز صحيح لكن لمفتاح آخر كان سيدخل التطبيق بمفتاح لا يفك شيئًا
+      if (serverPublicKey && keys.publicKey !== serverPublicKey) {
+        alert(t("restoreFail"));
+        return false;
+      }
+      state.myKeys = keys;
+      await idbPut("myKeypair", keys);
+      return true;
+    } catch { alert(t("restoreFail")); return false; }
+  }
+  // إصلاح N-04 (مراجعة v2.0): توليد مفتاح جديد = تبديل هوية E2EE — يتطلب تأكيد
+  // كلمة المرور على الخادم، ويرفع token_version فيُطلب إعادة الدخول بعد الدوران
+  const pw = prompt(t("keyRotateConfirm"));
+  if (!pw) return false;
+  const kp = await YijCrypto.genKeypair();
+  const r = await api("/api/auth/update-public-key", { method: "POST", body: JSON.stringify({ publicKey: kp.publicKey, oldPassword: pw }) }).catch(() => null);
+  if (r && r.ok) {
+    // لا نستبدل المفتاح المحلي إلا بعد نجاح تدوير المفتاح على الخادم
     state.myKeys = kp;
     await idbPut("myKeypair", kp);
-    await api("/api/auth/update-public-key", { method: "POST", body: JSON.stringify({ publicKey: kp.publicKey }) }).catch(() => {});
-    return;
+    alert(t("passRelogin"));
+    setTimeout(() => leaveApp(), 1200);
+    return false; // سيُطلب تسجيل الدخول مجددًا بعد إبطال الجلسة
   }
-  try {
-    const backup = await api("/api/auth/key-backup");
-    const keys = await YijCrypto.restoreFromBackup(code.trim(), backup);
-    state.myKeys = keys;
-    await idbPut("myKeypair", keys);
-  } catch { alert(t("restoreFail")); }
+  alert(t("restoreFail"));
+  return false;
 }
 
 // ===== APP =====
@@ -194,6 +352,8 @@ async function enterApp() {
   applyI18n(state.locale);
   connectSocket();
   await loadConversations();
+  // WS-3.2b: بعد الدخول نغلّف مفاتيح الحساب لأي أجهزة جديدة سجّلت للمالك
+  await syncDeviceKeys();
 }
 
 function leaveApp() {
@@ -201,10 +361,194 @@ function leaveApp() {
   if (state.socket) state.socket.disconnect();
   state.socket = null; state.token = null; state.user = null;
   state.envCache.clear(); state.online.clear();
+  state.keyWrapSynced = false; state.keyTransferDone = false;
   localStorage.removeItem("yijeeb_token");
   $("messages").innerHTML = "";
   $("chat").classList.add("hidden");
   $("auth").classList.remove("hidden");
+}
+
+/* ================== P0-1: رقم الأمان + QR ================== */
+let safetyStream = null, safetyTimer = null;
+function stopSafetyScan() {
+  clearInterval(safetyTimer); safetyTimer = null;
+  if (safetyStream) { try { safetyStream.getTracks().forEach((tr) => tr.stop()); } catch {} safetyStream = null; }
+  const v = $("safety-video");
+  if (v) { try { v.srcObject = null; } catch {} v.classList.add("hidden"); }
+}
+async function openSafety() {
+  const conv = state.activeConv;
+  if (!conv || conv.type !== "dm" || !conv.peerPublicKey || !state.myKeys) return alert(t("keyNotReady"));
+  const num = await YijCrypto.safetyNumber(state.myKeys.publicKey, conv.peerPublicKey);
+  $("safety-number").textContent = formatSafety(num);
+  $("safety-peer").textContent = t("safetyPeer") + ": " + convTitle(conv);
+  $("safety-qr").src = qrDataUrl(state.myKeys.publicKey, 200);
+  $("safety-result").textContent = "";
+  $("safety-manual").value = "";
+  $("safety-video").classList.add("hidden");
+  $("safety-modal").classList.remove("hidden");
+}
+function closeSafety() { stopSafetyScan(); $("safety-modal").classList.add("hidden"); }
+async function verifyPeerKey(key) {
+  if (!state.activeConv || !state.myKeys || !key) return;
+  const num = await YijCrypto.safetyNumber(state.myKeys.publicKey, String(key).trim());
+  const expected = await YijCrypto.safetyNumber(state.myKeys.publicKey, state.activeConv.peerPublicKey);
+  $("safety-result").textContent = (num === expected ? t("safetyMatch") : t("safetyMismatch")) + "\n" + formatSafety(num);
+}
+async function scanSafetyQr() {
+  if (!("BarcodeDetector" in window)) { $("safety-result").textContent = t("qrUnsupported"); return; }
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" } });
+    safetyStream = stream;
+    const video = $("safety-video");
+    video.srcObject = stream; video.classList.remove("hidden");
+    await video.play();
+    const detector = new BarcodeDetector({ formats: ["qr_code"] });
+    const started = Date.now();
+    $("safety-result").textContent = t("safetyScanning");
+    safetyTimer = setInterval(async () => {
+      if (Date.now() - started > 20000) { stopSafetyScan(); $("safety-result").textContent = t("safetyScanFail"); return; }
+      try {
+        const codes = await detector.detect(video);
+        if (codes && codes.length) { stopSafetyScan(); verifyPeerKey(codes[0].rawValue); }
+      } catch { /* لم يكتشف بعد */ }
+    }, 400);
+  } catch { stopSafetyScan(); $("safety-result").textContent = t("safetyScanFail"); }
+}
+
+/* ================== P0-2: 2FA + الجلسات · WS-3.2: الأجهزة ================== */
+async function loadSecurityPanel() {
+  const dev = $("devices-box"), box = $("twofa-box"), sess = $("sessions-box");
+  if (!box || !sess) return;
+  if (dev) dev.innerHTML = "";
+  box.innerHTML = ""; sess.innerHTML = "";
+  try {
+    const me = await api("/api/auth/me");
+    if (me.user) state.user = me.user;
+    if (state.user.totp_enabled) render2faEnabled(box); else render2faDisabled(box);
+  } catch (e) { box.appendChild(mkEl("p", "hint", t("connErr"))); }
+  try {
+    const { sessions } = await api("/api/auth/sessions");
+    renderSessions(sess, sessions || []);
+  } catch (e) { sess.appendChild(mkEl("p", "hint", t("connErr"))); }
+  try {
+    const { devices } = await api("/api/auth/devices");
+    renderDevices(dev, devices || []);
+    // WS-3.2b: فتح اللوحة فرصة لإعادة المزامنة (جهاز جديد ربما سجّل بعد آخر مزامنة)
+    state.keyWrapSynced = false;
+    syncDeviceKeys();
+  } catch (e) { if (dev) dev.appendChild(mkEl("p", "hint", t("connErr"))); }
+}
+
+function renderDevices(box, devices) {
+  if (!box) return;
+  box.innerHTML = "";
+  box.appendChild(mkEl("p", "hint", t("devicesTitle")));
+  box.appendChild(mkEl("p", "hint", t("devicesKeyHint")));
+  if (state.keyTransferDone) box.appendChild(mkEl("p", "hint", t("keyTransferDone")));
+  if (!devices.length) { box.appendChild(mkEl("p", "hint", t("noDevices"))); return; }
+  for (const d of devices) {
+    const row = mkEl("div", "session-row");
+    const info = mkEl("div", "session-info");
+    info.appendChild(mkEl("b", null, d.name || t("sessionUnknown")));
+    const meta = [d.platform, new Date(d.last_seen_at).toLocaleString(state.locale)].filter(Boolean).join(" · ");
+    info.appendChild(mkEl("small", null, meta));
+    // جهاز سُجّل بإصدار أقدم بلا مفتاح جهاز — لا يمكن نقل المفاتيح إليه قبل إعادة دخول
+    if (!d.current && !d.device_public_key) info.appendChild(mkEl("small", null, t("deviceNeedsRelogin")));
+    row.appendChild(info);
+    if (d.current) {
+      row.appendChild(mkEl("span", "session-badge", t("deviceCurrent")));
+    } else {
+      const b = mkEl("button", "ghost", t("deviceRevoke"));
+      b.onclick = async () => {
+        try {
+          const r = await api("/api/auth/devices/" + encodeURIComponent(d.id), { method: "DELETE" });
+          if (r && r.relogin) leaveApp(); else loadSecurityPanel();
+        } catch (err) { box.appendChild(mkEl("p", "hint", trError(err.message))); }
+      };
+      row.appendChild(b);
+    }
+    box.appendChild(row);
+  }
+}
+function render2faDisabled(box) {
+  box.appendChild(mkEl("p", "hint", t("twoFaDisabled")));
+  const b = mkEl("button", "primary", t("twoFaEnable"));
+  b.onclick = setup2fa;
+  box.appendChild(b);
+}
+function render2faEnabled(box) {
+  box.appendChild(mkEl("p", "hint", t("twoFaEnabled")));
+  const form = document.createElement("form");
+  form.className = "twofa-form";
+  const pass = mkEl("input"); pass.type = "password"; pass.placeholder = t("password"); pass.autocomplete = "current-password";
+  const code = mkEl("input"); code.placeholder = t("twoFaCode"); code.autocomplete = "one-time-code";
+  const btn = mkEl("button", "primary", t("twoFaDisable"));
+  form.append(pass, code, btn);
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    try {
+      const r = await api("/api/auth/2fa/disable", { method: "POST", body: JSON.stringify({ password: pass.value, code: code.value.trim() }) });
+      if (r && r.ok) { box.appendChild(mkEl("p", "hint", t("twoFaDisabled"))); setTimeout(leaveApp, 1200); }
+    } catch (err) { box.appendChild(mkEl("p", "hint", trError(err.message))); }
+  };
+  box.appendChild(form);
+}
+async function setup2fa() {
+  const box = $("twofa-box");
+  try {
+    const r = await api("/api/auth/2fa/setup", { method: "POST" });
+    box.innerHTML = "";
+    box.appendChild(mkEl("p", "hint", t("twoFaSecret")));
+    box.appendChild(mkEl("div", "recovery-codes", r.secret));
+    const img = mkEl("img"); img.className = "twofa-qr"; img.src = qrDataUrl(r.otpauth_url, 180); box.appendChild(img);
+    const input = mkEl("input"); input.placeholder = t("twoFaCode"); input.autocomplete = "one-time-code";
+    const btn = mkEl("button", "primary", t("twoFaVerify"));
+    box.append(input, btn);
+    btn.onclick = async () => {
+      try {
+        const v = await api("/api/auth/2fa/verify", { method: "POST", body: JSON.stringify({ code: input.value.trim() }) });
+        if (v && v.ok) showRecoveryCodes(box, v.recovery_codes || []);
+      } catch (err) { box.appendChild(mkEl("p", "hint", trError(err.message))); }
+    };
+  } catch (e) { box.appendChild(mkEl("p", "hint", trError(e.message))); }
+}
+function showRecoveryCodes(box, codes) {
+  box.innerHTML = "";
+  box.appendChild(mkEl("p", "hint", t("twoFaRecoveryNote")));
+  const list = mkEl("div", "recovery-codes");
+  for (const c of codes) list.appendChild(mkEl("div", "recovery-line", c));
+  box.appendChild(list);
+  const copy = mkEl("button", "ghost", t("copy"));
+  copy.onclick = () => { navigator.clipboard.writeText(codes.join("\n")); copy.textContent = t("copied"); };
+  box.appendChild(copy);
+  const relogin = mkEl("button", "primary", t("twoFaRelogin"));
+  relogin.onclick = () => leaveApp();
+  box.appendChild(relogin);
+}
+function renderSessions(box, sessions) {
+  box.appendChild(mkEl("p", "hint", t("sessionsTitle")));
+  if (!sessions.length) { box.appendChild(mkEl("p", "hint", t("noSessions"))); return; }
+  for (const s of sessions) {
+    const row = mkEl("div", "session-row");
+    const info = mkEl("div", "session-info");
+    info.appendChild(mkEl("b", null, s.current ? t("sessionCurrent") : (s.device_name || s.user_agent || t("sessionUnknown"))));
+    info.appendChild(mkEl("small", null, new Date(s.created_at).toLocaleString(state.locale) + (s.ip ? " · " + s.ip : "")));
+    row.appendChild(info);
+    if (!s.current) {
+      const b = mkEl("button", "ghost", t("sessionRevoke"));
+      b.onclick = async () => {
+        try {
+          const r = await api("/api/auth/sessions/" + s.id, { method: "DELETE" });
+          if (r && r.relogin) leaveApp(); else loadSecurityPanel();
+        } catch (err) { box.appendChild(mkEl("p", "hint", trError(err.message))); }
+      };
+      row.appendChild(b);
+    } else {
+      row.appendChild(mkEl("span", "session-badge", t("sessionThis")));
+    }
+    box.appendChild(row);
+  }
 }
 
 // ===== SOCKET =====
@@ -257,8 +601,12 @@ function connectSocket() {
 
   state.socket.on("read", ({ conversationId, userId, messageId }) => {
     if (state.activeConv?.id !== conversationId || userId === state.user.id) return;
-    document.querySelectorAll("#messages .msg.mine small").forEach((s) => {
-      if (!s.textContent.includes("✓✓")) s.textContent += " ✓✓";
+    // إصلاح: تعليم مقروء حتى آخر رسالة يحددها الحدث فقط — كان يعلّم كل رسائل المرسل
+    document.querySelectorAll("#messages .msg.mine").forEach((msg) => {
+      const mid = Number(msg.dataset.mid);
+      if (!mid || mid > messageId) return;
+      const s = msg.querySelector("small");
+      if (s && !s.textContent.includes("✓✓")) s.textContent += " ✓✓";
     });
   });
 
@@ -366,11 +714,18 @@ async function openConversation(conv) {
   $("rotate-key").classList.toggle("hidden", conv.type === "dm");
   $("call-audio").classList.toggle("hidden", conv.type !== "dm");
   $("call-video").classList.toggle("hidden", conv.type !== "dm");
+  // P0-1: رقم الأمان/QR للمحادثات الخاصة
+  $("safety-btn").classList.toggle("hidden", conv.type !== "dm");
   $("messages").innerHTML = "";
   $("typing").textContent = "";
+  $("load-older").classList.add("hidden");
+  state.hasMoreMessages = false;
+  state.oldestId = null;
   $("room-avatar").classList.remove("hidden");
-  $("room-avatar").replaceWith(makeAvatar(convTitle(conv)));
-  $("room-avatar").id = "room-avatar";
+  // إصلاح: الأفاتار الجديد يحمل المعرف مباشرة — كان الاستبدال يترك id=null فيكسر الفتح
+  const roomAvatar = makeAvatar(convTitle(conv));
+  roomAvatar.id = "room-avatar";
+  $("room-avatar").replaceWith(roomAvatar);
 
   state.socket.emit("join", { conversationId: conv.id });
 
@@ -384,14 +739,45 @@ async function openConversation(conv) {
     await ensureGroupKey(conv);
   }
 
-  const { messages } = await api(`/api/conversations/${conv.id}/messages`);
-  for (const m of messages) {
+  const data = await api(`/api/conversations/${conv.id}/messages`);
+  state.hasMoreMessages = !!data.hasMore;
+  state.oldestId = data.messages.length ? data.messages[0].id : null;
+  $("load-older").classList.toggle("hidden", !state.hasMoreMessages);
+  for (const m of data.messages) {
     const env = await openEnvelope(m);
     renderEnvelope(m, env);
   }
   markRead();
   $("msg-input").focus();
 }
+
+// P0-5: تحميل صفحة أقدم من السجل (ترقيم مؤشري)
+async function loadOlder() {
+  const conv = state.activeConv;
+  if (!conv || !state.hasMoreMessages || state.oldestId == null) return;
+  const btn = $("load-older");
+  btn.disabled = true;
+  try {
+    const data = await api(`/api/conversations/${conv.id}/messages?before=${state.oldestId}`);
+    const box = $("messages");
+    const prevHeight = box.scrollHeight;
+    const older = data.messages || [];
+    // prepend بترتيب عكسي حتى تبقى الرسائل مرتبة زمنيًا
+    for (const m of [...older].reverse()) {
+      const env = await openEnvelope(m);
+      renderEnvelope(m, env, true);
+    }
+    state.hasMoreMessages = !!data.hasMore;
+    state.oldestId = older.length ? older[0].id : null;
+    btn.classList.toggle("hidden", !state.hasMoreMessages);
+    box.scrollTop = box.scrollTop + (box.scrollHeight - prevHeight);
+  } catch (e) {
+    $("typing").textContent = t("connErr");
+  } finally {
+    btn.disabled = false;
+  }
+}
+$("load-older").addEventListener("click", loadOlder);
 
 function markRead() {
   const msgs = $("messages").querySelectorAll(".msg");
@@ -412,11 +798,11 @@ async function ensureGroupKey(conv) {
 }
 
 // ===== RENDER =====
-function renderEnvelope(m, env) {
-  if (!env) { appendLocked(m); return; }
-  if (env.k === "voice") appendVoice(m, env);
-  else if (env.k === "file") appendFile(m, env);
-  else appendText(m, env);
+function renderEnvelope(m, env, prepend = false) {
+  if (!env) { appendLocked(m, prepend); return; }
+  if (env.k === "voice") appendVoice(m, env, prepend);
+  else if (env.k === "file") appendFile(m, env, prepend);
+  else appendText(m, env, prepend);
 }
 
 function addQuote(div, env) {
@@ -439,7 +825,7 @@ function addQuote(div, env) {
   });
 }
 
-function appendLocked(m) {
+function appendLocked(m, prepend = false) {
   const div = document.createElement("div");
   const mine = m.senderId === state.user.id;
   div.className = "msg " + (mine ? "mine" : "other");
@@ -447,11 +833,11 @@ function appendLocked(m) {
   const span = document.createElement("span"); span.className = "text"; span.textContent = "🔒";
   const small = document.createElement("small"); small.textContent = fmtTime(m.time);
   div.append(span, small);
-  $("messages").appendChild(div);
-  $("messages").scrollTop = $("messages").scrollHeight;
+  if (prepend) $("messages").prepend(div); else $("messages").appendChild(div);
+  if (!prepend) $("messages").scrollTop = $("messages").scrollHeight;
 }
 
-function appendText(m, env) {
+function appendText(m, env, prepend = false) {
   const mine = m.senderId === state.user.id;
   const div = document.createElement("div");
   div.className = "msg " + (mine ? "mine" : "other");
@@ -470,11 +856,11 @@ function appendText(m, env) {
   } else {
     div.addEventListener("contextmenu", (e) => { e.preventDefault(); showReplyMenu(m, env); });
   }
-  $("messages").appendChild(div);
-  $("messages").scrollTop = $("messages").scrollHeight;
+  if (prepend) $("messages").prepend(div); else $("messages").appendChild(div);
+  if (!prepend) $("messages").scrollTop = $("messages").scrollHeight;
 }
 
-function appendFile(m, env) {
+function appendFile(m, env, prepend = false) {
   const mine = m.senderId === state.user.id;
   const div = document.createElement("div");
   div.className = "msg " + (mine ? "mine" : "other");
@@ -490,8 +876,8 @@ function appendFile(m, env) {
   att.querySelector("b").textContent = env.filename;
   const small = document.createElement("small"); small.textContent = fmtTime(m.time) + (mine ? " ✓" : "");
   div.append(att, small);
-  $("messages").appendChild(div);
-  $("messages").scrollTop = $("messages").scrollHeight;
+  if (prepend) $("messages").prepend(div); else $("messages").appendChild(div);
+  if (!prepend) $("messages").scrollTop = $("messages").scrollHeight;
 
   loadAttachment(env, att).catch(() => {
     att.innerHTML = `<div class="file-card"><span class="f-ico">❌</span><div class="meta"><b></b><small>${t("fileFailed")}</small></div></div>`;
@@ -499,7 +885,7 @@ function appendFile(m, env) {
   });
 }
 
-function appendVoice(m, env) {
+function appendVoice(m, env, prepend = false) {
   const mine = m.senderId === state.user.id;
   const div = document.createElement("div");
   div.className = "msg " + (mine ? "mine" : "other");
@@ -523,8 +909,8 @@ function appendVoice(m, env) {
   row.append(play, wave, dur);
   const small = document.createElement("small"); small.textContent = fmtTime(m.time) + (mine ? " ✓" : "");
   div.append(row, small);
-  $("messages").appendChild(div);
-  $("messages").scrollTop = $("messages").scrollHeight;
+  if (prepend) $("messages").prepend(div); else $("messages").appendChild(div);
+  if (!prepend) $("messages").scrollTop = $("messages").scrollHeight;
 
   loadAttachment(env, null, async (audioBuf) => {
     const blob = new Blob([audioBuf], { type: env.mime || "audio/webm" });
@@ -831,6 +1217,7 @@ $("rotate-key").addEventListener("click", async () => {
 });
 
 // ===== STORIES =====
+// H-04 الجذري: القصة مشفرة بمفتاح عشوائي ويُغلَّف لكل مستلم (المؤلف + دائرة المشتركين)
 $("stories-btn").addEventListener("click", async () => {
   $("stories-modal").classList.remove("hidden");
   try {
@@ -842,7 +1229,12 @@ $("stories-btn").addEventListener("click", async () => {
       const b = document.createElement("b"); b.textContent = s.username;
       const p = document.createElement("p");
       try {
-        const key = await YijCrypto.deriveShared(state.myKeys.privateKey, state.myKeys.publicKey);
+        if (!s.wrappedKey || !s.authorPublicKey || !state.myKeys) throw new Error("no key");
+        const key = await YijCrypto.unwrapGroupKey(
+          { wrapped_key: s.wrappedKey, iv: s.keyIv },
+          state.myKeys.privateKey,
+          s.authorPublicKey,
+        );
         p.textContent = await YijCrypto.decrypt(key, s.ciphertext, s.iv);
       } catch { p.textContent = "🔒"; }
       const sm = document.createElement("small");
@@ -857,9 +1249,21 @@ $("story-form").addEventListener("submit", async (e) => {
   const text = $("story-input").value.trim();
   if (!text) return;
   try {
-    const key = await YijCrypto.deriveShared(state.myKeys.privateKey, state.myKeys.publicKey);
+    // مفتاح عشوائي للقصة، ويُغلَّف لكل مستلم (المؤلف + أطراف المحادثات الخاصة — بحد 50)
+    const key = await YijCrypto.generateGroupKey();
     const { ciphertext, iv } = await YijCrypto.encrypt(key, text);
-    await api("/api/stories", { method: "POST", body: JSON.stringify({ ciphertext, iv, type: "text" }) });
+    const seen = new Set([state.user.id]);
+    const wrapped = [];
+    const selfW = await YijCrypto.wrapGroupKeyForMember(key, state.myKeys.privateKey, state.myKeys.publicKey);
+    wrapped.push({ userId: state.user.id, ...selfW });
+    for (const c of state.convs) {
+      if (c.type !== "dm" || !c.peerId || !c.peerPublicKey || seen.has(c.peerId)) continue;
+      seen.add(c.peerId);
+      if (wrapped.length >= 50) break;
+      const w = await YijCrypto.wrapGroupKeyForMember(key, state.myKeys.privateKey, c.peerPublicKey);
+      wrapped.push({ userId: c.peerId, ...w });
+    }
+    await api("/api/stories", { method: "POST", body: JSON.stringify({ ciphertext, iv, type: "text", wrapped }) });
     $("story-input").value = "";
     $("stories-btn").click();
   } catch (err) { alert("✗ " + err.message); }
@@ -870,8 +1274,17 @@ $("close-stories").addEventListener("click", () => $("stories-modal").classList.
 $("settings-btn").addEventListener("click", () => {
   $("theme-select").value = document.documentElement.dataset.theme || "dark";
   $("settings-modal").classList.remove("hidden");
+  loadSecurityPanel();
 });
 $("close-settings").addEventListener("click", () => $("settings-modal").classList.add("hidden"));
+$("security-details").addEventListener("toggle", (e) => {
+  if (e.target.open) loadSecurityPanel();
+});
+$("safety-btn").addEventListener("click", openSafety);
+$("safety-close").addEventListener("click", closeSafety);
+$("safety-scan").addEventListener("click", scanSafetyQr);
+$("safety-verify").addEventListener("click", () => verifyPeerKey($("safety-manual").value));
+$("safety-manual").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); verifyPeerKey($("safety-manual").value); } });
 $("theme-select").addEventListener("change", (e) => {
   document.documentElement.dataset.theme = e.target.value;
   localStorage.setItem("yijeeb_theme", e.target.value);
@@ -880,12 +1293,14 @@ $("pass-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   $("pass-msg").textContent = "";
   try {
-    await api("/api/auth/change-password", {
+    const r = await api("/api/auth/change-password", {
       method: "POST",
       body: JSON.stringify({ oldPassword: $("old-pass").value, newPassword: $("new-pass").value }),
     });
-    $("pass-msg").textContent = "✓ " + t("passChanged");
+    // إصلاح H-05: الخادم يرفع token_version فتُبطَل كل الجلسات القديمة — خروج فوري وإعادة دخول
+    $("pass-msg").textContent = "✓ " + t(r.relogin ? "passRelogin" : "passChanged");
     $("old-pass").value = ""; $("new-pass").value = "";
+    if (r.relogin) setTimeout(() => leaveApp(), 1800);
   } catch (err) { $("pass-msg").textContent = "✗ " + trError(err.message); }
 });
 $("push-btn").addEventListener("click", async () => {
@@ -908,13 +1323,20 @@ $("push-btn").addEventListener("click", async () => {
 });
 
 // ===== CALLS (WebRTC — الوسائط مشفرة DTLS-SRTP بين الطرفين مباشرة) =====
-const ICE_CONFIG = {
-  iceServers: [
-    { urls: ["stun:stun.cloudflare.com:3478", "stun:openrelay.metered.ca:80"] },
-    { urls: "turn:openrelay.metered.ca:80", username: "openrelayproject", credential: "openrelayproject" },
-    { urls: "turn:openrelay.metered.ca:443?transport=tcp", username: "openrelayproject", credential: "openrelayproject" },
-  ],
-};
+// إصلاح L-10: TURN/STUN من الخادم (self-host) عبر /api/rtc/config — بلا خدمات عامة ثابتة
+let rtcConfig = null;
+async function getIceServers() {
+  if (rtcConfig) return rtcConfig;
+  try {
+    const r = await api("/api/rtc/config");
+    if (r && Array.isArray(r.iceServers) && r.iceServers.length) {
+      rtcConfig = r.iceServers;
+      return rtcConfig;
+    }
+  } catch { /* fallback أدناه */ }
+  rtcConfig = [{ urls: ["stun:stun.cloudflare.com:3478"] }];
+  return rtcConfig;
+}
 const call = { pc: null, role: null, peerId: 0, video: false, local: null, pendingOffer: null,
   ringT: null, audioCtx: null, durT: null, timeout: null, accepted: false, connected: false };
 
@@ -961,8 +1383,8 @@ function showLocalPip() {
   if (call.video && call.local) $("local-video").srcObject = call.local;
 }
 
-function newPC() {
-  const pc = new RTCPeerConnection(ICE_CONFIG);
+function newPC(iceServers) {
+  const pc = new RTCPeerConnection({ iceServers });
   pc.onicecandidate = (e) => {
     if (e.candidate) state.socket.emit("call:ice", { to: call.peerId, candidate: e.candidate.toJSON() });
   };
@@ -983,7 +1405,8 @@ async function startCall(video) {
   showCallUI("outgoing", convTitle(state.activeConv), "ringing");
   showLocalPip();
   startRing("out");
-  const pc = newPC(); call.pc = pc;
+  const iceServers = await getIceServers();
+  const pc = newPC(iceServers); call.pc = pc;
   call.local.getTracks().forEach((tr) => pc.addTrack(tr, call.local));
   try {
     const offer = await pc.createOffer();
@@ -1012,7 +1435,8 @@ async function acceptCall() {
   try {
     call.local = await navigator.mediaDevices.getUserMedia({ audio: true, video: call.video ? { facingMode: "user" } : false });
   } catch { endCall(true); return flashStatus(t("callDenied")); }
-  const pc = newPC(); call.pc = pc;
+  const iceServers = await getIceServers();
+  const pc = newPC(iceServers); call.pc = pc;
   call.local.getTracks().forEach((tr) => pc.addTrack(tr, call.local));
   try {
     await pc.setRemoteDescription(call.pendingOffer);
@@ -1113,7 +1537,11 @@ $("back").addEventListener("click", () => {
   state.activeConv = null;
   state.activeKey = null;
   state.replyTo = null;
+  state.hasMoreMessages = false;
+  state.oldestId = null;
   state.envCache.clear();
+  $("load-older").classList.add("hidden");
+  $("safety-btn").classList.add("hidden");
   $("chat-area").classList.add("hidden");
   $("list").classList.remove("hidden");
   $("back").classList.add("hidden");
@@ -1131,8 +1559,29 @@ $("logout").addEventListener("click", leaveApp);
     const { user } = await api("/api/auth/me");
     state.user = user;
     state.myKeys = await idbGet("myKeypair");
+    const serverPk = user.public_key;
+    // إصلاح: مفتاح محلي لا يطابق المفتاح العام للخادم (تدوير من جهاز آخر/جلسة قديمة)
+    // لا يصلح لفك الرسائل — نطلب الاستعادة بدل دخول صامت بمفتاح مكسور
+    if (state.myKeys && serverPk && state.myKeys.publicKey !== serverPk) {
+      // WS-3.2b: جرّب أولًا النقل المشفّر من جهاز آخر قبل مطالبة رمز الاستعادة
+      const transferred = await tryDeviceKeyTransfer(serverPk);
+      if (!transferred || state.myKeys.publicKey !== serverPk) {
+        const restored = await promptRestore(serverPk);
+        if (!restored || !state.myKeys || state.myKeys.publicKey !== serverPk) return;
+      }
+    } else if (!state.myKeys && serverPk) {
+      // WS-3.2b: جلسة سارية لكن بلا هوية محلية (IndexedDB مسح / متصفح جديد على
+      // نفس الجهاز) — النقل المشفّر يعيد المفاتيح دون أي مطالبة
+      await tryDeviceKeyTransfer(serverPk);
+    }
     if (state.myKeys) await enterApp();
-  } catch { localStorage.removeItem("yijeeb_token"); }
+  } catch (err) {
+    // إصلاح: لا يُحذف الرمز إلا عند انتهاء الجلسة فعليًا — كان خطأ شبكة عابرًا
+    // (خادم مغلق/انقطاع) يخرج المستخدم من حسابه ويبدد جلسته
+    const msg = String(err && err.message || "");
+    if (/unauthorized|HTTP 401/i.test(msg)) localStorage.removeItem("yijeeb_token");
+    else $("auth-error").textContent = t("connErr");
+  }
 })();
 
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});

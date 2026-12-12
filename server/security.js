@@ -5,15 +5,20 @@ const securityHeaders = helmet({
   contentSecurityPolicy: {
     directives: {
       defaultSrc: ["'self'"],
-      scriptSrc: ["'self'", "'unsafe-inline'"],
+      // إصلاح M-04: بلا 'unsafe-inline' في السكربتات — index.html لا يحتوي أي سكربت مضمن
+      scriptSrc: ["'self'"],
       styleSrc: ["'self'", "'unsafe-inline'", "https://fonts.googleapis.com"],
       styleSrcElem: ["'self'", "'unsafe-inline'", "https://fonts.googleapis.com"],
       fontSrc: ["'self'", "https://fonts.gstatic.com"],
       imgSrc: ["'self'", "blob:", "data:"],
       mediaSrc: ["'self'", "blob:"],
-      connectSrc: ["'self'", "wss:", "ws:", "https://fonts.googleapis.com", "https://fonts.gstatic.com"],
+      // إصلاح N-08 (مراجعة v2.0): قصر connectSrc على الأصل نفسه — كان ws:/wss: لأي مضيف
+      connectSrc: ["'self'", "https://fonts.googleapis.com", "https://fonts.gstatic.com"],
       objectSrc: ["'none'"],
       frameAncestors: ["'none'"],
+      // تحصين إضافي: قصر إرسال النماذج والعناوين الأساسية على الأصل نفسه
+      formAction: ["'self'"],
+      baseUri: ["'self'"],
     },
   },
   crossOriginEmbedderPolicy: false,

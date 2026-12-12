@@ -2,11 +2,11 @@
 # ============================================================
 # يجيب — تثبيت وتشغيل على أندرويد عبر Termux بسطر واحد:
 #   pkg install -y curl && curl -fsSL \
-#   https://raw.githubusercontent.com/magedmorshed173-ai/yijeeb/main/scripts/install-termux.sh | bash
+#   https://raw.githubusercontent.com/tibatechapp-ship-it/yijeeb/main/scripts/install-termux.sh | bash
 # ============================================================
 set -e
 
-REPO_URL="https://github.com/magedmorshed173-ai/yijeeb.git"
+REPO_URL="https://github.com/tibatechapp-ship-it/yijeeb.git"
 APP_DIR="$HOME/yijeeb"
 
 echo ""

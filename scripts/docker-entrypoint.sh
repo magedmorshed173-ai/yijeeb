@@ -17,6 +17,8 @@ if [ -z "$JWT_SECRET" ]; then
     printf '%s' "$JWT_SECRET" > "$DATA_DIR/.jwt_secret"
     echo "› وُلِّد سر جلسة جديد وحُفظ في: $DATA_DIR/.jwt_secret"
   fi
+  # إصلاح L-05: صلاحيات قراءة للمالك فقط — ملف السر ليس للجميع
+  chmod 600 "$DATA_DIR/.jwt_secret" 2>/dev/null || true
   export JWT_SECRET
 fi
 

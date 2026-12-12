@@ -1,5 +1,6 @@
-const CACHE = "yijeeb-v2";
-const ASSETS = ["/", "/index.html", "/style.css", "/app.js", "/i18n.js", "/crypto.js", "/manifest.json", "/icons/icon-192.png", "/icons/icon-512.png"];
+const CACHE = "yijeeb-v8";
+// أصول التطبيق — تُطابق بتجاهل سلسلة الاستعلام (?v=) حتى لا تفوت نسخة مُسمّاة
+const ASSETS = ["/", "/index.html", "/style.css", "/app.js", "/i18n.js", "/crypto.js", "/vendor/qrcode.js", "/assistant.js", "/agents.js", "/manifest.json", "/icons/icon-192.png", "/icons/icon-512.png"];
 
 self.addEventListener("install", (e) => e.waitUntil(caches.open(CACHE).then((c) => c.addAll(ASSETS)).then(() => self.skipWaiting())));
 self.addEventListener("activate", (e) => e.waitUntil(
@@ -12,11 +13,15 @@ self.addEventListener("fetch", (e) => {
   if (e.request.method !== "GET") return;
   // طلبات الشبكة للـ API والـ socket تمر مباشرة
   if (e.request.url.includes("/api/") || e.request.url.includes("/socket.io")) return;
-  e.respondWith(caches.match(e.request).then((r) => r || fetch(e.request).then((res) => {
+  e.respondWith(caches.match(e.request, { ignoreSearch: true }).then((r) => r || fetch(e.request).then((res) => {
     const clone = res.clone();
     caches.open(CACHE).then((c) => c.put(e.request, clone));
     return res;
-  }).catch(() => caches.match("/index.html"))));
+  }).catch(() => {
+    // لا تُعَد صفحة HTML لطلب سكربت/نمط — كان الاستدلال يعيد index.html فيُكسر التطبيق أوفلاين
+    if (e.request.mode === "navigate") return caches.match("/index.html");
+    return Response.error();
+  })));
 });
 
 // ===== Web Push =====

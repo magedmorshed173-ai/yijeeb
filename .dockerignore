@@ -1,10 +1,13 @@
 node_modules
 server/node_modules
+server/tests
 data
 .git
+.github
 .gitignore
 *.md
 brand
+e2e
 scripts/install-*
 scripts/start*
 render.yaml

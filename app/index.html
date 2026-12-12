@@ -9,7 +9,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800;900&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/style.css" />
+  <link rel="stylesheet" href="/style.css?v=6" />
   <title>يجيب — دردشة</title>
 </head>
 <body>
@@ -53,8 +53,10 @@
       <span id="me" class="me"></span>
       <button id="call-audio" class="icon hidden" title="📞">📞</button>
       <button id="call-video" class="icon hidden" title="🎥">🎥</button>
+      <button id="safety-btn" class="icon hidden" title="🛡">🛡</button>
       <button id="new-chat" class="icon" title="+">+</button>
       <button id="stories-btn" class="icon" title="◉">◉</button>
+      <button id="assistant-btn" class="icon asst-btn" title="✦">✦</button>
       <button id="settings-btn" class="icon" title="⚙">⚙</button>
       <button id="rotate-key" class="icon hidden" title="🔄">🔄</button>
       <button id="logout" class="icon" title="⎋">⎋</button>
@@ -67,6 +69,7 @@
     <div class="search-row">
       <input id="search" data-i18n-ph="search" placeholder="ابحث في الرسائل..." />
     </div>
+    <button id="load-older" class="load-older hidden" data-i18n="loadOlder">تحميل أقدم</button>
     <div id="messages" class="messages"></div>
     <p id="typing" class="typing"></p>
     <div id="reply-bar" class="reply-bar hidden">
@@ -129,6 +132,7 @@
 <section id="stories-modal" class="modal hidden">
   <div class="modal-card">
     <h3 data-i18n="stories">ستوريات (24 ساعة)</h3>
+    <p class="hint" data-i18n="storiesHint">مرئية لمن يشاركك محادثة — مشفرة لكل مستلم.</p>
     <form id="story-form">
       <input id="story-input" data-i18n-ph="storyPlaceholder" placeholder="بماذا تريد أن تجيب؟" maxlength="280" />
       <button type="submit" data-i18n="post">نشر</button>
@@ -158,9 +162,73 @@
       </form>
       <p id="pass-msg" class="hint"></p>
     </details>
+    <details class="set-details" id="security-details">
+      <summary data-i18n="securityTitle">الأمان والأجهزة</summary>
+      <div id="devices-box" class="security-box"></div>
+      <div id="twofa-box" class="security-box"></div>
+      <div id="sessions-box" class="security-box"></div>
+    </details>
     <button id="push-btn" class="ghost" data-i18n="pushOn">تفعيل الإشعارات</button>
     <button id="close-settings" class="ghost" data-i18n="close">إغلاق</button>
   </div>
+</section>
+
+<!-- ===== SAFETY NUMBER / QR (P0-1) ===== -->
+<section id="safety-modal" class="modal hidden">
+  <div class="modal-card safety-card">
+    <h3 data-i18n="safetyTitle">رقم الأمان</h3>
+    <p class="hint" data-i18n="safetyHint">قارن هذا الرقم مع الطرف الآخر عبر قناة موثوقة. إذا اختلف، قد يكون المفتاح مستبدلًا.</p>
+    <div id="safety-number" class="safety-num">—</div>
+    <p id="safety-peer" class="hint"></p>
+    <div class="safety-qr"><img id="safety-qr" alt="QR" /></div>
+    <p class="hint" data-i18n="safetyQrHint">هذا رمز QR لمفتاحك العام. دع الطرف الآخر يمسحه، أو امسح رمزه أدناه.</p>
+    <div class="safety-actions">
+      <button id="safety-scan" class="ghost" data-i18n="safetyScan">مسح بالكاميرا</button>
+      <input id="safety-manual" data-i18n-ph="safetyManualPh" placeholder="أو الصق المفتاح العام للطرف الآخر" />
+      <button id="safety-verify" class="primary" data-i18n="safetyVerify">تحقق</button>
+    </div>
+    <video id="safety-video" class="safety-video hidden" autoplay playsinline muted></video>
+    <p id="safety-result" class="hint"></p>
+    <button id="safety-close" class="ghost" data-i18n="close">إغلاق</button>
+  </div>
+</section>
+
+<!-- ===== ASSISTANT PANEL (مساعد يجيب — وكيل محاكم داخل العميل) ===== -->
+<section id="asst-panel" class="asst-panel hidden">
+  <div class="asst-head">
+    <div class="asst-head-l">
+      <span class="asst-star">✦</span>
+      <div>
+        <h3 data-i18n="asstName">مساعد يجيب</h3>
+        <small data-i18n="asstSub">محلي · محاكم · يحترم التشفير</small>
+      </div>
+    </div>
+    <button id="asst-close" class="icon">✕</button>
+  </div>
+  <div class="asst-tabs">
+    <button id="asst-tab-local" class="asst-tab active" data-i18n="asstTabLocal">محلي</button>
+    <button id="asst-tab-server" class="asst-tab" data-i18n="asstTabServer">وكلاء الخادم</button>
+  </div>
+  <div id="asst-chips-local" class="asst-chips">
+    <button class="asst-chip" data-q="مساعدة">؟ <span data-i18n="asstChipHelp">مساعدة</span></button>
+    <button class="asst-chip" data-q="لخص المحادثة">✎ <span data-i18n="asstChipSum">لخّص</span></button>
+    <button class="asst-chip" data-q="إحصائيات المحادثة">▤ <span data-i18n="asstChipStats">إحصائيات</span></button>
+    <button class="asst-chip" data-q="تذكيراتي">⏰ <span data-i18n="asstChipRem">تذكيراتي</span></button>
+    <button class="asst-chip" data-q="سجل التدقيق">⛓ <span data-i18n="asstChipAudit">التدقيق</span></button>
+  </div>
+  <div id="asst-chips-server" class="asst-chips hidden">
+    <button class="agt-chip" data-q="مهامي">☑ <span data-i18n="agtChipTasks">مهامي</span></button>
+    <button class="agt-chip" data-q="خطط لإطلاق الميزة القادمة">◈ <span data-i18n="agtChipPlan">خطة</span></button>
+    <button class="agt-chip" data-q="إحصائيات">▤ <span data-i18n="agtChipStats">إحصائيات</span></button>
+    <button class="agt-chip" data-q="سجل التدقيق">⛓ <span data-i18n="agtChipAudit">التدقيق</span></button>
+    <button class="agt-chip" data-q="مساعدة">؟ <span data-i18n="agtChipHelp">مساعدة</span></button>
+  </div>
+  <div id="asst-msgs" class="asst-msgs"></div>
+  <p id="asst-typing" class="asst-typing hidden" data-i18n="asstThinking">يفكّر…</p>
+  <form id="asst-form" class="asst-composer">
+    <input id="asst-input" autocomplete="off" data-i18n-ph="asstPh" placeholder="اسأل المساعد… ابحث، ترجم، لخّص، ذكّرني" maxlength="500" />
+    <button type="submit" class="send">➤</button>
+  </form>
 </section>
 
 <div id="upload-status" class="upload-status hidden">
@@ -186,8 +254,11 @@
 </section>
 
 <script src="/socket.io/socket.io.js"></script>
-<script src="/i18n.js"></script>
-<script src="/crypto.js"></script>
-<script src="/app.js"></script>
+<script src="/i18n.js?v=6"></script>
+<script src="/crypto.js?v=5"></script>
+<script src="/vendor/qrcode.js?v=1"></script>
+<script src="/app.js?v=5"></script>
+<script src="/assistant.js?v=6"></script>
+<script src="/agents.js?v=6"></script>
 </body>
 </html>

@@ -1,10 +1,10 @@
 # ============================================================
 # يجيب — تثبيت وتشغيل على ويندوز بسطر واحد (PowerShell):
-#   irm https://raw.githubusercontent.com/magedmorshed173-ai/yijeeb/main/scripts/install-windows.ps1 | iex
+#   irm https://raw.githubusercontent.com/tibatechapp-ship-it/yijeeb/main/scripts/install-windows.ps1 | iex
 # ============================================================
 $ErrorActionPreference = "Stop"
-$RepoUrl = "https://github.com/magedmorshed173-ai/yijeeb.git"
-$ZipUrl  = "https://github.com/magedmorshed173-ai/yijeeb/archive/refs/heads/main.zip"
+$RepoUrl = "https://github.com/tibatechapp-ship-it/yijeeb.git"
+$ZipUrl  = "https://github.com/tibatechapp-ship-it/yijeeb/archive/refs/heads/main.zip"
 $AppDir  = Join-Path $env:USERPROFILE "yijeeb"
 
 Write-Host ""

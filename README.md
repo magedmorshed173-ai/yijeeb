@@ -9,7 +9,9 @@
 تطبيق دردشة عربي خفيف وسريع: شات نصي وصوتي، رسائل صوتية، ومكالمات فيديو — بلا بطء وبلا إعلانات.
 
 [![Landing](https://img.shields.io/badge/Landing-yijeeb.vercel.app-0D9488?style=for-the-badge&logo=vercel)](https://yijeeb.vercel.app)
-[![Tests](https://img.shields.io/badge/Tests-41%2F41%20%E2%9C%93-5EEAD4?style=for-the-badge&labelColor=0F766E)](#-الاختبارات)
+[![Tests](https://img.shields.io/badge/Tests-92%2F92%20%E2%9C%93-5EEAD4?style=for-the-badge&labelColor=0F766E)](#-الاختبارات)
+[![E2E](https://img.shields.io/badge/E2E-Playwright-5EEAD4?style=for-the-badge&labelColor=0F766E)](#-الاختبارات)
+[![SAST](https://img.shields.io/badge/SAST-CodeQL-5EEAD4?style=for-the-badge&labelColor=0F766E)](.github/workflows/codeql.yml)
 [![License](https://img.shields.io/badge/License-Proprietary-042F2E?style=for-the-badge)](LICENSE)
 [![Status](https://img.shields.io/badge/Phase-Chat_%2B_Calls-5EEAD4?style=for-the-badge&labelColor=0F766E)](#-خطة-التطوير)
 
@@ -32,6 +34,11 @@
 | | الميزة | التفاصيل |
 |--|--------|----------|
 | 🔐 | **تشفير طرف-لطرف** | ECDH P-256 + HKDF + AES-256-GCM — الخادم لا يرى المحتوى أبدًا |
+| 🛡️ | **رقم الأمان + QR** | بصمة SHA-256 للمفتاحين، عرض ومسح QR، وتحقق يدوي قبل الثقة |
+| 🔐 | **2FA + إدارة الجلسات** | TOTP + رموز استرداد، إبطال أي جهاز، وتسجيل خروج بعد تغيير كلمة المرور |
+| 📱 | **مزامنة الأجهزة** | سجل لكل جهاز + **نقل مفاتيح الحساب بين الأجهزة مشفّرًا جهاز↔جهاز** (الخادم ينقلها معتمًا ولا يراها أبدًا) + فصل أي جهاز يبطل جلساته وتغليفته فورًا |
+| 💾 | **نسخ احتياطي** | `VACUUM INTO` متسق + تدوير + جدولة يومية اختيارية |
+| 📄 | **ترقيم مؤشري** | «تحميل أقدم» للسجل بلا OFFSET مكلف |
 | 💬 | **محادثات خاصة** | مفاتيح مشتقة لحظيًا بين الطرفين |
 | 👥 | **مجموعات وقنوات** | مفتاح مجموعة مُغلَّف لكل عضو |
 | 🔄 | **تدوير المفاتيح** | عند إزالة عضو أو يدويًا — مع فرض الإصدارات على الخادم |
@@ -47,11 +54,53 @@
 | ☀️ | **وضع فاتح/داكن** | بهوية يجيب الفيروزية |
 | 🔔 | **إشعارات Web Push** | عبر VAPID مباشرة — بلا وسيط خارجي |
 | 🔑 | **نسخة احتياطية للمفاتيح** | رمز استعادة PBKDF2 (600k تكرار) |
-| ◉ | **ستوريز** | 24 ساعة، مشفرة |
+| ◉ | **ستوريز E2EE** | 24 ساعة، مشفرة بمفتاح لكل قصة يُغلَّف لكل مستلم (المؤلف + دائرة المشتركين) — لا قصة بلا مفتاح |
 | 🌍 | **i18n** | عربي / English / Français |
+| ✦ | **مساعد يجيب الذكي** | وكيل محاكم داخل العميل — انظر قسم «مساعد يجيب» أدناه |
+| 🗓 | **وكيل الجدولة** | «جدول مهمة/إشعار/ملاحظة بعد ساعة» — موافقة مرتبطة ثم تنفيذ آمن عند الاستحقاق |
+| 📡 | **TURN/STUN ذاتي** | اعتماديات TURN REST دورية موقّعة (`RTC_TURN_SECRET`) + حزمة coturn جاهزة في Compose — [دليل النشر](docs/deploy.md) |
 | 📱 | **PWA** | قابل للتثبيت + عمل دون اتصال |
 | 🖥️ | **كل المنصات** | أندرويد (Termux) · iOS · ويندوز · لينكس · ماك · Docker — بسطر واحد |
 | 🛡️ | **حماية الخادم** | Helmet + CSP + Rate limits + JWT |
+
+## مساعد يجيب (الوكيل الذكي)
+
+مساعد ذكي مدمج في التطبيق (زر **✦** في الترويسة)، مبني على فلسفة إطار «وكيل» المحاكم:
+
+**بوابة السياسات ← التنفيذ ← التحقق المستقل ← سجل التدقيق**
+
+- **محلي 100%**: كل المعالجة تجري في متصفحك على الرسائل المفكوكة محليًا أصلًا — الخادم لا يرى شيئًا، والتشفير الطرف-لطرف سليم بلا أي استثناء.
+- **بوابة سياسات حتمية**: كل طلب يُصنَّف قبل التنفيذ — آمن (تنفيذ فوري)، أو يحتاج موافقة (بطاقة تأكيد صريحة)، أو مرفوض نهائيًا (لن يلمس المفاتيح ولا بيانات الحساب أبدًا).
+- **التحقق المستقل**: كل ناتج أداة يُعاد فحصه بقواعد مستقلة قبل عرضه، مع ختم ✓.
+- **سجل تدقيق مُختوم**: كل حدث يُختم بـ SHA-256 في سلسلة — «سجل التدقيق» يفحص سلامتها ويكشف أي عبث لحظيًا.
+
+**الأوامر (عربي أو English):**
+
+| الأمر | مثال |
+|-------|------|
+| بحث في الرسائل | `ابحث عن تقرير` — نتائج قابلة للنقر تقفز للرسالة |
+| ترجمة قاعدية | `ترجم: كيف حالك` — عرب↔إنجليزي بقاموس محلي |
+| تلخيص المحادثة | `لخص المحادثة` — أساس الرسائل، أبرز الكلمات، الأكثر كتابة |
+| إحصائيات | `إحصائيات المحادثة` — توزيع الكتابة وساعة الذروة |
+| تذكيرات محلية | `ذكرني بالاجتماع بعد 5 دقائق` أو `الساعة 15:30` — ثم `تذكيراتي` |
+| مسودة بإذن | `أرسل: نص الرسالة` — بطاقة موافقة، تُرسل مشفرة عند تأكيدك فقط |
+| تدقيق | `سجل التدقيق` — فحص سلامة السلسلة وعرض آخر الأحداث |
+| مساعدة | `مساعدة` — كل القدرات |
+
+التذكيرات وسجل التدقيق يُخزنان على جهازك فقط (localStorage) — لا يصعدان للخادم إطلاقًا.
+
+## إطار الوكلاء الخادمي (server/agents)
+
+الشقيقة الخادمية للمساعد: **21 وكيلًا مُحاكمًا** بنفس البنية المرجعية (wakil v0.2.3):
+
+**سياسة حتمية ← موافقة مرتبطة (5 دقائق) ← تنفيذ ← تحقق مستقل بالأدلة ← سجل تدقيق متسلسل**
+
+- **21 وكيلًا**: بحث وتقارير موثقة · ترجمة محلية · ذاكرة وتفضيلات · تذكيرات خادمية دائمة (+ إشعار عند الاستحقاق) · مستندات وتقارير موقعة ببصمة SHA-256 · إشعارات · مسودات رسائل ببوابة مزدوجة · أرشفة · مهام (إنشاء/تحديث/عرض بموافقة إلزامية على الكتابة) · خطط مرحلية للأهداف · إحصاءات ولوحات · تصدير/استيراد JSON بموافقة إلزامية · ووكلاء تقريرية للسياسات والتحقق والتدقيق.
+- **حالة دائمة** في `agents.db` (node:sqlite، صفر اعتماديات) — الموافقات والتذكيرات والسجل تعيش عبر إعادة التشغيل.
+- **حدّ E2EE محفوظ حرفيًا**: الخادم لا يرى نص الرسائل أبدًا — الوكلاء يعملون على بياناتك الخاصة أو بيانات وصفية (عدود/توقيتات) فقط؛ المسودة تُشفّر وتُرسل من جهازك بعد موافقتك الثانية.
+- الواجهة عبر Socket.IO: `agent:run` · `agent:decide` · `agent:approvals` + بث `agent:draft` و`agent:reminder:fired` — بلوحة **«وكلاء الخادم»** في لوحة المساعد (`app/agents.js`) ببطاقات موافقة ومسودات ونتائج متحققة.
+
+التفاصيل الكاملة: [`server/agents/README.md`](server/agents/README.md) · تعطيل اختياري: `AGENTS_ENABLED=0`.
 
 ## البنية
 
@@ -61,14 +110,23 @@ yijeeb/
 ├── app/                ← عميل الشات PWA (يخدمه خادم الشات)
 │   ├── index.html · style.css · app.js
 │   ├── crypto.js       ← E2EE كامل بالمتصفح
+│   ├── assistant.js    ← مساعد يجيب: سياسة ← تنفيذ ← تحقق ← تدقيق (محلي)
 │   ├── i18n.js · manifest.json · sw.js
 │   └── icons/          ← 192/512
 ├── server/             ← خادم الشات (Node 22.13+)
-│   ├── server.js       ← Express + Socket.IO
-│   ├── db.js           ← node:sqlite (مدمج، بلا اعتماديات DB)
-│   ├── auth.js         ← bcrypt + JWT
+│   ├── server.js       ← Express + Socket.IO + ربط إطار الوكلاء + نسخ مجدول
+│   ├── db.js           ← node:sqlite (مدمج، بلا اعتماديات DB) + جلسات + ترقيم
+│   ├── auth.js         ← bcrypt + JWT + token_version + جلسات + 2FA/TOTP + نقل مفاتيح الأجهزة
+│   ├── backup.js       ← نسخ احتياطي متسق (VACUUM INTO) + تدوير
 │   ├── security.js     ← Helmet + Rate limits
-│   └── push.js         ← Web Push VAPID
+│   ├── push.js         ← Web Push VAPID
+│   ├── tests/          ← 41 اختبارًا (جلسات/2FA، ترقيم، نسخ، قصص E2EE، مراقبة، أجهزة، نقل المفاتيح)
+│   └── agents/         ← إطار الوكلاء الخادمي: 22 وكيلًا (سياسة ← موافقة ← تنفيذ ← تحقق ← تدقيق)
+│       ├── core/ · execution/ · verification/
+│       ├── tests/      ← 51 اختبارًا (node:test)
+│       └── examples/   ← 11 تدفقًا قابلة للتشغيل
+├── e2e/                ← Playwright: تسجيل/جلسات/2FA/رقم أمان/وكلاء/نقل مفاتيح الأجهزة
+├── .github/workflows/  ← CI: اختبارات، i18n، أسرار، audit، دخان، E2E
 ├── render.yaml         ← نشر Render بضغطة
 ├── Dockerfile          ← صورة Docker لكل المنصات + docker-compose.yml
 ├── scripts/            ← مثبّتات كل المنصات (Termux/لينكس/ماك/ويندوز) + المُشغّلات
@@ -79,12 +137,12 @@ yijeeb/
 
 | المنصة | الطريقة | الأمر |
 |--------|---------|-------|
-| 🤖 **أندرويد** | Termux — خادم كامل على هاتفك | `pkg install -y curl && curl -fsSL https://raw.githubusercontent.com/magedmorshed173-ai/yijeeb/main/scripts/install-termux.sh \| bash` |
+| 🤖 **أندرويد** | Termux — خادم كامل على هاتفك | `pkg install -y curl && curl -fsSL https://raw.githubusercontent.com/tibatechapp-ship-it/yijeeb/main/scripts/install-termux.sh \| bash` |
 | 🍎 **آيفون / آيباد** | سفاري ← مشاركة ← «إضافة إلى الشاشة الرئيسية» | — |
-| 🪟 **ويندوز 10/11** | PowerShell | `irm https://raw.githubusercontent.com/magedmorshed173-ai/yijeeb/main/scripts/install-windows.ps1 \| iex` |
-| 🐧 **لينكس** | Bash | `curl -fsSL https://raw.githubusercontent.com/magedmorshed173-ai/yijeeb/main/scripts/install-linux.sh \| bash` |
-| 🍏 **macOS** | Bash + Homebrew | `curl -fsSL https://raw.githubusercontent.com/magedmorshed173-ai/yijeeb/main/scripts/install-mac.sh \| bash` |
-| 🐳 **Docker** | أي نظام تشغيل | `git clone https://github.com/magedmorshed173-ai/yijeeb.git && cd yijeeb && docker compose up -d` |
+| 🪟 **ويندوز 10/11** | PowerShell | `irm https://raw.githubusercontent.com/tibatechapp-ship-it/yijeeb/main/scripts/install-windows.ps1 \| iex` |
+| 🐧 **لينكس** | Bash | `curl -fsSL https://raw.githubusercontent.com/tibatechapp-ship-it/yijeeb/main/scripts/install-linux.sh \| bash` |
+| 🍏 **macOS** | Bash + Homebrew | `curl -fsSL https://raw.githubusercontent.com/tibatechapp-ship-it/yijeeb/main/scripts/install-mac.sh \| bash` |
+| 🐳 **Docker** | أي نظام تشغيل | `git clone https://github.com/tibatechapp-ship-it/yijeeb.git && cd yijeeb && docker compose up -d` |
 
 كل سكربت تثبيت: يتحقق من Node.js 22+ ويثبّته إن غاب ← ينزّل يجيب (أو يحدّثه) ← يجهّز الخادم ← يولّد `JWT_SECRET` ويحفظه تلقائيًا ← يشغّل ويفتح المتصفح.
 
@@ -100,7 +158,7 @@ yijeeb/
 
 ```bash
 # يتطلب Node.js 22.13+ (لأن node:sqlite مدمج)
-git clone https://github.com/magedmorshed173-ai/yijeeb.git && cd yijeeb
+git clone https://github.com/tibatechapp-ship-it/yijeeb.git && cd yijeeb
 cd server
 npm install
 JWT_SECRET=$(node -e "console.log(require('crypto').randomBytes(48).toString('hex'))") npm start
@@ -111,7 +169,7 @@ JWT_SECRET=$(node -e "console.log(require('crypto').randomBytes(48).toString('he
 
 ## النشر على Render
 
-[![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/magedmorshed173-ai/yijeeb)
+[![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/tibatechapp-ship-it/yijeeb)
 
 بضغطة واحدة: الزر يقرأ `render.yaml` تلقائيًا ويُنشئ الخدمة كاملة (JWT_SECRET يُولَّد تلقائيًا، مفاتيح VAPID أول إقلاع).
 
@@ -132,7 +190,9 @@ JWT_SECRET=$(node -e "console.log(require('crypto').randomBytes(48).toString('he
 
 ## الاختبارات
 
-41/41 ✓ — تشمل: تسجيل/دخول، تدفق DM كامل، **E2EE roundtrip بمفاتيح حقيقية (تشفير عميل → خادم → فك عميل)**، مرفقات (رفع/تنزيل/تحقق تطابق)، مجموعات + تدوير مفاتيح + رفض الإصدارات القديمة، قراءات، حالة اتصال، VAPID، ستوريز، رفض الوصول بلا توكن، وإشارات المكالمات كاملة: تمرير العرض/الإجابة، مرشحو ICE باتجاهين، منع غير المشتركين، حالة مشغول، الرفض يحرر الحالة، القطع أثناء المكالمة، والإلغاء قبل الرد.
+**الخادم والوكلاء**: **92/92** ✓ — `npm test` في `server/`: 51 اختبار وكلاء (منها الجدولة الكاملة) + 41 اختبار خادمًا (جلسات/2FA 8، ترقيم 4، نسخ 3، قصص E2EE 4، مراقبة 1، TURN الدوري 4، إدارة الأجهزة 7، **نقل المفاتيح بين الأجهزة 10 بـ WebCrypto حقيقي**).
+
+**E2E متصفح**: Playwright/Chromium — تسجيل + رمز استعادة + قائمة الجلسات والأجهزة المرتبطة + **نقل مفاتيح الحساب بين متصفحين حقيقيين دون أي مطالبة** + تفعيل 2FA برمز TOTP + رقم الأمان/QR + وكلاء الخادم. **دخان HTTP**: 6/6 (قصص الجمهور المغلق + عدم تسريب المفاتيح، زوالية، إبطال الجلسة، CSP، `sw.js`).
 
 ## نقاط حرجة
 
@@ -149,8 +209,14 @@ JWT_SECRET=$(node -e "console.log(require('crypto').randomBytes(48).toString('he
 | **2** | **Chat MVP**: شات E2EE + مجموعات + مرفقات + صوتيات | ✅ |
 | **3** | مكالمات صوت وفيديو (WebRTC) | ✅ هذا الإصدار |
 | **+** | تشغيل على كل المنصات: Termux / ويندوز / لينكس / ماك / Docker + صفحة تحميل | ✅ |
-| **4** | تطبيقات iOS / Android (React Native) + متاجر | ⏳ التالية |
+| **4** | تطبيقات أندرويد (TWA ثم React Native) + iOS PWA + متاجر | ⏳ التالية |
 | **5** | تشفير متقدم (Double Ratchet) + رسائل مختفية | ⏳ |
+| **نشر** | Docker + coturn (TURN REST دوري) + نسخ احتياطي مجدول — [docs/deploy.md](docs/deploy.md) | ✅ |
+| **بحوث** | المسح التنافسي الشامل (15 منافسًا، مصفوفة ميزات، RICE/ICE، 74 مصدرًا) | ✅ [docs/competitive-analysis.md](docs/competitive-analysis.md) |
+| **جودة** | مراجعة الكود v3.0: 40 نتيجة (3 حرجة، 2 عالية، 13 متوسطة، 18 منخفضة، 4 معلوماتية) — 36 إصلاحًا + تنفيذ P0 مع 62 اختبارًا | ✅ [docs/code-review.md](docs/code-review.md) |
+| **P0** | أولويات P0: رقم الأمان/QR، 2FA وجلسات، ترقيم مؤشري، نسخ احتياطي، CI/E2E/SAST/SBOM | ✅ |
+| **P1** | قفزات P1: ستوريات E2EE بجمهور مغلق، وكيل الجدولة، TURN ذاتي (إعدادات)، `/metrics` | ✅/◐ |
+| **خارطة الطريق** | خطة التطوير الشاملة 2027–2028: أمان، موثوقية، فجوات المنتج (أندرويد/مزامنة/مكالمات/QR)، منصة، مقاييس | ✅ [docs/roadmap.md](docs/roadmap.md) |
 
 ## التقنيات
 

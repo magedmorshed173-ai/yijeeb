@@ -15,10 +15,16 @@ if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
 
 const dbPath = path.join(DATA_DIR, "yijeeb.db");
 const db = new DatabaseSync(dbPath);
+// صلاحية ملف القاعدة: بيانات المستخدمين لا تُقرأ لكل مستخدمي النظام
+try { fs.chmodSync(dbPath, 0o600); } catch { /* بعض الأنظمة */ }
 
 db.exec("PRAGMA journal_mode = WAL");
 db.exec("PRAGMA synchronous = NORMAL");
 db.exec("PRAGMA foreign_keys = ON");
+// ملفات WAL/SHM تحمل بيانات أيضًا — نفس صلاحية الملف الرئيسي
+for (const suffix of ["-wal", "-shm"]) {
+  try { fs.chmodSync(dbPath + suffix, 0o600); } catch { /* قد لا يكون موجودًا */ }
+}
 
 // ===== المخطط =====
 db.exec(`
@@ -90,6 +96,13 @@ CREATE TABLE IF NOT EXISTS stories (
   created_at INTEGER NOT NULL,
   expires_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS story_keys (
+  story_id INTEGER NOT NULL REFERENCES stories(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  wrapped_key TEXT NOT NULL,
+  iv TEXT NOT NULL,
+  PRIMARY KEY (story_id, user_id)
+);
 CREATE TABLE IF NOT EXISTS story_views (
   story_id INTEGER NOT NULL REFERENCES stories(id) ON DELETE CASCADE,
   viewer_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -112,7 +125,60 @@ CREATE TABLE IF NOT EXISTS device_tokens (
   updated_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_token_user ON device_tokens(user_id);
+CREATE TABLE IF NOT EXISTS sessions (
+  id TEXT PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at INTEGER NOT NULL,
+  last_seen_at INTEGER,
+  user_agent TEXT DEFAULT '',
+  ip TEXT DEFAULT '',
+  revoked_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id, revoked_at);
+CREATE TABLE IF NOT EXISTS totp_recovery (
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  code_hash TEXT NOT NULL,
+  used_at INTEGER,
+  PRIMARY KEY (user_id, code_hash)
+);
+-- مزامنة الأجهزة (WS-3.2 الأساس): سجل لكل جهاز مسجّل لكل مستخدم.
+-- المفتاح الأساسي مزدوج لأن نفس المتصفح قد يسجّل الدخول لحسابين مختلفين.
+CREATE TABLE IF NOT EXISTS devices (
+  id TEXT NOT NULL,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  name TEXT DEFAULT '',
+  platform TEXT DEFAULT '',
+  created_at INTEGER NOT NULL,
+  last_seen_at INTEGER NOT NULL,
+  revoked_at INTEGER,
+  PRIMARY KEY (id, user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_devices_user ON devices(user_id, revoked_at);
+-- نقل المفاتيح بين الأجهزة (WS-3.2b): حمولة مغلّفة معتمة للمخدم — تشفير من
+-- جهاز المالك إلى جهازه الآخر: ECDH(مفتاح جهاز المرسل، مفتاح جهاز المستقبل)
+-- + AES-GCM. المخدم لا يملك أي مفتاح خاص فلا يستطيع فكها أبدًا.
+CREATE TABLE IF NOT EXISTS device_key_wraps (
+  device_id TEXT NOT NULL,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  payload TEXT NOT NULL,
+  from_device_id TEXT NOT NULL,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (device_id, user_id)
+);
 `);
+
+// ترحيل H-05: إصدار الرموز — تغيير كلمة المرور يرفع الإصدار فتُرفض كل الجلسات القديمة
+// (IF NOT EXISTS غير مدعوم في ALTER TABLE — نُلتهم الخطأ إذا كان العمود موجودًا)
+try { db.exec("ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 0"); }
+catch (e) { /* العمود موجود مسبقًا — لا شيء */ }
+// ترحيل P0-2: 2FA (TOTP) — سر مؤقت حتى التفعيل، وعلم التفعيل
+try { db.exec("ALTER TABLE users ADD COLUMN totp_secret TEXT"); } catch { /* موجود */ }
+try { db.exec("ALTER TABLE users ADD COLUMN totp_enabled INTEGER NOT NULL DEFAULT 0"); } catch { /* موجود */ }
+// ترحيل WS-3.2: ربط كل جلسة بجهازها — إبطال الجهاز يبطل جلساته كلها
+try { db.exec("ALTER TABLE sessions ADD COLUMN device_id TEXT"); } catch { /* موجود */ }
+// ترحيل WS-3.2b: المفتاح العام للجهاز نفسه — يُستخدم لتغليف مفاتيح الحساب بين
+// أجهزة المالك. قابل للفراغ (أجهزة سجلت قبل هذه النسخة) حتى الدخول التالي.
+try { db.exec("ALTER TABLE devices ADD COLUMN device_public_key TEXT"); } catch { /* موجود */ }
 
 // ===== استعلامات جاهزة =====
 const stmts = {
@@ -127,7 +193,20 @@ const stmts = {
             deleted, edited_at
      FROM messages m
      WHERE conversation_id = ?
-     ORDER BY time DESC LIMIT ?`
+       AND (m.ephemeral_ttl = 0 OR (m.time + m.ephemeral_ttl * 1000) > ?)
+     ORDER BY time DESC, id DESC LIMIT ?`
+  ),
+  // ترقيم مؤشري (P0-5): جلب ما قبل معرّف رسالة — بلا OFFSET مكلف
+  historyBefore: db.prepare(
+    `SELECT id, conversation_id AS conversationId, sender_id AS senderId,
+            (SELECT username FROM users WHERE id = m.sender_id) AS senderName,
+            type, ciphertext, iv, ephemeral_ttl, time, key_version, attachment_id AS attachmentId,
+            deleted, edited_at
+     FROM messages m
+     WHERE conversation_id = ?
+       AND id < ?
+       AND (m.ephemeral_ttl = 0 OR (m.time + m.ephemeral_ttl * 1000) > ?)
+     ORDER BY time DESC, id DESC LIMIT ?`
   ),
   lastMsgId: db.prepare(`SELECT MAX(id) AS m FROM messages WHERE conversation_id = ?`),
   countMsgs: db.prepare(`SELECT COUNT(*) AS c FROM messages`),
@@ -135,7 +214,9 @@ const stmts = {
   countConvs: db.prepare(`SELECT COUNT(*) AS c FROM conversations`),
   countMsgs24h: db.prepare(`SELECT COUNT(*) AS c FROM messages WHERE time > ?`),
   findUserByUsername: db.prepare(`SELECT * FROM users WHERE username = ?`),
-  findUserById: db.prepare(`SELECT id, username, email, locale, public_key, created_at FROM users WHERE id = ?`),
+  findUserById: db.prepare(`SELECT id, username, email, locale, public_key, created_at, token_version, totp_enabled FROM users WHERE id = ?`),
+  // بيانات 2FA فقط — لا تُعرض في أي واجهة عميلة
+  findTotpById: db.prepare(`SELECT id, username, password_hash, totp_secret, totp_enabled FROM users WHERE id = ?`),
   insertUser: db.prepare(
     `INSERT INTO users (username, password_hash, public_key, locale, created_at) VALUES (?, ?, ?, ?, ?)`
   ),
@@ -200,11 +281,26 @@ const stmts = {
   insertStory: db.prepare(
     `INSERT INTO stories (user_id, ciphertext, iv, type, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)`
   ),
+  insertStoryKey: db.prepare(
+    `INSERT OR IGNORE INTO story_keys (story_id, user_id, wrapped_key, iv) VALUES (?, ?, ?, ?)`
+  ),
+  // H-04 الجذري: القصة تُعاد لمن يملك مفتاحها المغلَّف فقط (المؤلف + دائرة المشتركين)
+  // — ولا مفتاح لغير صاحبه في أي ناتج
   listStories: db.prepare(`
-    SELECT s.id, s.user_id AS userId, u.username, s.ciphertext, s.iv, s.type,
+    SELECT s.id, s.user_id AS userId, u.username, u.public_key AS authorPublicKey,
+           s.ciphertext, s.iv, s.type,
+           sk.wrapped_key AS wrappedKey, sk.iv AS keyIv,
            s.created_at AS createdAt, s.expires_at AS expiresAt
-    FROM stories s JOIN users u ON u.id = s.user_id
-    WHERE s.expires_at > ? ORDER BY s.created_at DESC
+    FROM stories s
+    JOIN users u ON u.id = s.user_id
+    JOIN story_keys sk ON sk.story_id = s.id AND sk.user_id = ?
+    WHERE s.expires_at > ?
+    ORDER BY s.created_at DESC
+  `),
+  storyViewers: db.prepare(`
+    SELECT DISTINCT b.user_id AS uid FROM conversation_members a
+    JOIN conversation_members b ON a.conversation_id = b.conversation_id
+    WHERE a.user_id = ?
   `),
   upsertKeyBackup: db.prepare(`
     INSERT INTO key_backups (user_id, ciphertext, iv, salt, iterations, created_at)
@@ -224,7 +320,65 @@ const stmts = {
     ON CONFLICT(token) DO UPDATE SET user_id = excluded.user_id, updated_at = excluded.updated_at
   `),
   deleteDeviceToken: db.prepare(`DELETE FROM device_tokens WHERE token = ?`),
+  // حذف الاشتراك لمالكه فقط — يمنع حذف اشتراك دفع مستخدم آخر
+  deleteDeviceTokenForUser: db.prepare(`DELETE FROM device_tokens WHERE token = ? AND user_id = ?`),
   userTokens: db.prepare(`SELECT token FROM device_tokens WHERE user_id = ?`),
+  bumpTokenVersion: db.prepare(`UPDATE users SET token_version = token_version + 1 WHERE id = ?`),
+  /* ---------------- الجلسات (P0-2) ---------------- */
+  insertSession: db.prepare(
+    `INSERT INTO sessions (id, user_id, created_at, last_seen_at, user_agent, ip, device_id) VALUES (?, ?, ?, ?, ?, ?, ?)`
+  ),
+  getSession: db.prepare(`SELECT * FROM sessions WHERE id = ?`),
+  touchSession: db.prepare(`UPDATE sessions SET last_seen_at = ? WHERE id = ?`),
+  revokeSession: db.prepare(`UPDATE sessions SET revoked_at = ? WHERE id = ? AND user_id = ? AND revoked_at IS NULL`),
+  listSessions: db.prepare(
+    `SELECT s.id, s.created_at, s.last_seen_at, s.user_agent, s.ip, s.revoked_at,
+            d.name AS device_name, d.platform AS device_platform
+     FROM sessions s LEFT JOIN devices d ON d.id = s.device_id AND d.user_id = s.user_id
+     WHERE s.user_id = ? AND s.revoked_at IS NULL ORDER BY s.created_at DESC LIMIT 50`
+  ),
+  deleteSessionsForUser: db.prepare(`DELETE FROM sessions WHERE user_id = ?`),
+  /* ---------------- 2FA / TOTP (P0-2) ---------------- */
+  setTotpSecret: db.prepare(`UPDATE users SET totp_secret = ? WHERE id = ?`),
+  enableTotp: db.prepare(`UPDATE users SET totp_enabled = 1 WHERE id = ?`),
+  disableTotp: db.prepare(`UPDATE users SET totp_enabled = 0, totp_secret = NULL WHERE id = ?`),
+  insertRecoveryCode: db.prepare(`INSERT OR IGNORE INTO totp_recovery (user_id, code_hash) VALUES (?, ?)`),
+  getRecoveryCode: db.prepare(`SELECT * FROM totp_recovery WHERE user_id = ? AND code_hash = ? AND used_at IS NULL`),
+  useRecoveryCode: db.prepare(`UPDATE totp_recovery SET used_at = ? WHERE user_id = ? AND code_hash = ? AND used_at IS NULL`),
+  clearRecoveryCodes: db.prepare(`DELETE FROM totp_recovery WHERE user_id = ?`),
+  /* ---------------- الأجهزة (WS-3.2) ---------------- */
+  insertDevice: db.prepare(
+    `INSERT OR IGNORE INTO devices (id, user_id, name, platform, device_public_key, created_at, last_seen_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`
+  ),
+  // لا تُبعث جهازًا مُبطلاً — الشرط revoked_at IS NULL يمنع الإحياء الصامت
+  // COALESCE: جهاز بلا مفتاح عام (إصدار أقدم) لا يفقد ما لديه إلا عند وصول مفتاح صالح
+  touchDevice: db.prepare(
+    `UPDATE devices SET name = ?, platform = ?, device_public_key = COALESCE(?, device_public_key), last_seen_at = ?
+     WHERE id = ? AND user_id = ? AND revoked_at IS NULL`
+  ),
+  getDeviceForUser: db.prepare(`SELECT * FROM devices WHERE id = ? AND user_id = ?`),
+  listDevices: db.prepare(
+    `SELECT id, name, platform, device_public_key, created_at, last_seen_at FROM devices
+     WHERE user_id = ? AND revoked_at IS NULL ORDER BY last_seen_at DESC LIMIT 50`
+  ),
+  revokeDevice: db.prepare(
+    `UPDATE devices SET revoked_at = ? WHERE id = ? AND user_id = ? AND revoked_at IS NULL`
+  ),
+  deleteSessionsForDevice: db.prepare(`DELETE FROM sessions WHERE user_id = ? AND device_id = ?`),
+  /* ---------------- نقل المفاتيح بين الأجهزة (WS-3.2b) ---------------- */
+  upsertDeviceKeyWrap: db.prepare(
+    `INSERT INTO device_key_wraps (device_id, user_id, payload, from_device_id, updated_at)
+     VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT(device_id, user_id) DO UPDATE SET
+       payload = excluded.payload, from_device_id = excluded.from_device_id, updated_at = excluded.updated_at`
+  ),
+  getDeviceKeyWrap: db.prepare(
+    `SELECT payload, from_device_id, updated_at FROM device_key_wraps WHERE device_id = ? AND user_id = ?`
+  ),
+  deleteDeviceKeyWrap: db.prepare(`DELETE FROM device_key_wraps WHERE device_id = ? AND user_id = ?`),
+  // دوران هوية الحساب يجعل كل التغليفات القديمة ميتة (تغلّف مفتاحًا ملغى) — تُحذف
+  deleteDeviceKeyWrapsForUser: db.prepare(`DELETE FROM device_key_wraps WHERE user_id = ?`),
 };
 
 // ===== واجهات عامة =====
@@ -240,8 +394,14 @@ function saveMessage({ conversationId, userId, type, ciphertext, iv, ephemeralTt
   };
 }
 
-function getHistory(conversationId, limit = 100) {
-  return stmts.history.all(conversationId, limit).reverse();
+function getHistory(conversationId, limit = 100, beforeId = null) {
+  // إصلاح H-03: الرسالة الزوالية المنتهية لا تُعاد أبدًا — حتى لو أعيد تشغيل الخادم
+  // جلب حد + 1 لمعرفة وجود صفحة أقدم دون طلب إضافي
+  const rows = beforeId == null
+    ? stmts.history.all(conversationId, Date.now(), limit + 1)
+    : stmts.historyBefore.all(conversationId, Number(beforeId), Date.now(), limit + 1);
+  const hasMore = rows.length > limit;
+  return { messages: rows.slice(0, limit).reverse(), hasMore };
 }
 
 function stats() {

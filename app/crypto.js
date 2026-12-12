@@ -60,6 +60,24 @@ window.YijCrypto = (() => {
     return importAesKey(b64(raw));
   }
 
+  // WS-3.2b: نقل مفاتيح الحساب بين أجهزة المالك نفسه — ECDH(جهاز المرسل، جهاز
+  // المستقبل) + AES-GCM على نص خام (JSON الهوية). المرسل يشتمّل مفتاحه العام
+  // في الحمولة ليميّز المستقبل مقام الاشتقاق، والمخدم ينقلها معتمًا فقط.
+  async function wrapForDevice(senderPrivB64, senderPubB64, targetPubB64, plaintext) {
+    const shared = await deriveShared(senderPrivB64, targetPubB64);
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const ct = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, shared, enc.encode(plaintext));
+    return { wrapped_key: b64(ct), iv: b64(iv), sender_public_key: senderPubB64 };
+  }
+  async function unwrapFromDevice(wrapped, myPrivB64) {
+    if (!wrapped || !wrapped.sender_public_key || !wrapped.wrapped_key || !wrapped.iv) throw new Error("bad wrap");
+    const shared = await deriveShared(myPrivB64, wrapped.sender_public_key);
+    const pt = await crypto.subtle.decrypt(
+      { name: "AES-GCM", iv: unb64(wrapped.iv) }, shared, unb64(wrapped.wrapped_key)
+    );
+    return dec.decode(pt);
+  }
+
   async function encryptFile(key, arrayBuffer) {
     const iv = crypto.getRandomValues(new Uint8Array(12));
     const ct = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, arrayBuffer);
@@ -98,12 +116,26 @@ window.YijCrypto = (() => {
     return JSON.parse(dec.decode(pt));
   }
 
+  // رقم الأمان (P0-1): بصمة SHA-256 لمفتاحي المحادثة مرتبين — قابلة للمقارنة يدويًا
+  async function sha256Hex(text) {
+    const buf = await crypto.subtle.digest("SHA-256", enc.encode(String(text)));
+    return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
+  }
+  async function safetyNumber(myPublicKey, peerPublicKey) {
+    const a = String(myPublicKey || ""), b = String(peerPublicKey || "");
+    if (!a || !b) return null;
+    const [x, y] = [a, b].sort();
+    return sha256Hex("yijeeb-safety-v1|" + x + "|" + y);
+  }
+
   return {
     genKeypair, deriveShared, encrypt, decrypt,
     generateGroupKey, exportAesKey, importAesKey,
     wrapGroupKeyForMember, unwrapGroupKey,
+    wrapForDevice, unwrapFromDevice,
     encryptFile, decryptFile,
     deriveBackupKey, generateRecoveryCode, createKeyBackup, restoreFromBackup,
+    sha256Hex, safetyNumber,
     b64, unb64,
   };
 })();
