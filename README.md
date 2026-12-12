@@ -9,7 +9,7 @@
 تطبيق دردشة عربي خفيف وسريع: شات نصي وصوتي، رسائل صوتية، ومكالمات فيديو — بلا بطء وبلا إعلانات.
 
 [![Landing](https://img.shields.io/badge/Landing-yijeeb.vercel.app-0D9488?style=for-the-badge&logo=vercel)](https://yijeeb.vercel.app)
-[![Tests](https://img.shields.io/badge/Tests-82%2F82%20%E2%9C%93-5EEAD4?style=for-the-badge&labelColor=0F766E)](#-الاختبارات)
+[![Tests](https://img.shields.io/badge/Tests-92%2F92%20%E2%9C%93-5EEAD4?style=for-the-badge&labelColor=0F766E)](#-الاختبارات)
 [![E2E](https://img.shields.io/badge/E2E-Playwright-5EEAD4?style=for-the-badge&labelColor=0F766E)](#-الاختبارات)
 [![SAST](https://img.shields.io/badge/SAST-CodeQL-5EEAD4?style=for-the-badge&labelColor=0F766E)](.github/workflows/codeql.yml)
 [![License](https://img.shields.io/badge/License-Proprietary-042F2E?style=for-the-badge)](LICENSE)
@@ -36,7 +36,7 @@
 | 🔐 | **تشفير طرف-لطرف** | ECDH P-256 + HKDF + AES-256-GCM — الخادم لا يرى المحتوى أبدًا |
 | 🛡️ | **رقم الأمان + QR** | بصمة SHA-256 للمفتاحين، عرض ومسح QR، وتحقق يدوي قبل الثقة |
 | 🔐 | **2FA + إدارة الجلسات** | TOTP + رموز استرداد، إبطال أي جهاز، وتسجيل خروج بعد تغيير كلمة المرور |
-| 📱 | **إدارة الأجهزة المرتبطة** | سجل لكل جهاز + فصل أي جهاز يبطل جلساته فورًا (أساس المزامنة المتعددة) |
+| 📱 | **مزامنة الأجهزة** | سجل لكل جهاز + **نقل مفاتيح الحساب بين الأجهزة مشفّرًا جهاز↔جهاز** (الخادم ينقلها معتمًا ولا يراها أبدًا) + فصل أي جهاز يبطل جلساته وتغليفته فورًا |
 | 💾 | **نسخ احتياطي** | `VACUUM INTO` متسق + تدوير + جدولة يومية اختيارية |
 | 📄 | **ترقيم مؤشري** | «تحميل أقدم» للسجل بلا OFFSET مكلف |
 | 💬 | **محادثات خاصة** | مفاتيح مشتقة لحظيًا بين الطرفين |
@@ -116,16 +116,16 @@ yijeeb/
 ├── server/             ← خادم الشات (Node 22.13+)
 │   ├── server.js       ← Express + Socket.IO + ربط إطار الوكلاء + نسخ مجدول
 │   ├── db.js           ← node:sqlite (مدمج، بلا اعتماديات DB) + جلسات + ترقيم
-│   ├── auth.js         ← bcrypt + JWT + token_version + جلسات + 2FA/TOTP
+│   ├── auth.js         ← bcrypt + JWT + token_version + جلسات + 2FA/TOTP + نقل مفاتيح الأجهزة
 │   ├── backup.js       ← نسخ احتياطي متسق (VACUUM INTO) + تدوير
 │   ├── security.js     ← Helmet + Rate limits
 │   ├── push.js         ← Web Push VAPID
-│   ├── tests/          ← 20 اختبارًا (جلسات/2FA، ترقيم، نسخ، قصص E2EE، مراقبة)
+│   ├── tests/          ← 41 اختبارًا (جلسات/2FA، ترقيم، نسخ، قصص E2EE، مراقبة، أجهزة، نقل المفاتيح)
 │   └── agents/         ← إطار الوكلاء الخادمي: 22 وكيلًا (سياسة ← موافقة ← تنفيذ ← تحقق ← تدقيق)
 │       ├── core/ · execution/ · verification/
 │       ├── tests/      ← 51 اختبارًا (node:test)
 │       └── examples/   ← 11 تدفقًا قابلة للتشغيل
-├── e2e/                ← Playwright: تسجيل/جلسات/2FA/رقم أمان/وكلاء
+├── e2e/                ← Playwright: تسجيل/جلسات/2FA/رقم أمان/وكلاء/نقل مفاتيح الأجهزة
 ├── .github/workflows/  ← CI: اختبارات، i18n، أسرار، audit، دخان، E2E
 ├── render.yaml         ← نشر Render بضغطة
 ├── Dockerfile          ← صورة Docker لكل المنصات + docker-compose.yml
@@ -190,9 +190,9 @@ JWT_SECRET=$(node -e "console.log(require('crypto').randomBytes(48).toString('he
 
 ## الاختبارات
 
-**الخادم والوكلاء**: **82/82** ✓ — `npm test` في `server/`: 51 اختبار وكلاء (منها الجدولة الكاملة) + 31 اختبار خادمًا (جلسات/2FA 8، ترقيم 4، نسخ 3، قصص E2EE 4، مراقبة 1، TURN الدوري 4، إدارة الأجهزة 7).
+**الخادم والوكلاء**: **92/92** ✓ — `npm test` في `server/`: 51 اختبار وكلاء (منها الجدولة الكاملة) + 41 اختبار خادمًا (جلسات/2FA 8، ترقيم 4، نسخ 3، قصص E2EE 4، مراقبة 1، TURN الدوري 4، إدارة الأجهزة 7، **نقل المفاتيح بين الأجهزة 10 بـ WebCrypto حقيقي**).
 
-**E2E متصفح**: Playwright/Chromium — تسجيل + رمز استعادة + قائمة الجلسات والأجهزة المرتبطة + تفعيل 2FA برمز TOTP + رقم الأمان/QR + وكلاء الخادم. **دخان HTTP**: 6/6 (قصص الجمهور المغلق + عدم تسريب المفاتيح، زوالية، إبطال الجلسة، CSP، `sw.js`).
+**E2E متصفح**: Playwright/Chromium — تسجيل + رمز استعادة + قائمة الجلسات والأجهزة المرتبطة + **نقل مفاتيح الحساب بين متصفحين حقيقيين دون أي مطالبة** + تفعيل 2FA برمز TOTP + رقم الأمان/QR + وكلاء الخادم. **دخان HTTP**: 6/6 (قصص الجمهور المغلق + عدم تسريب المفاتيح، زوالية، إبطال الجلسة، CSP، `sw.js`).
 
 ## نقاط حرجة
 

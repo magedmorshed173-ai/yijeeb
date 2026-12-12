@@ -154,6 +154,17 @@ CREATE TABLE IF NOT EXISTS devices (
   PRIMARY KEY (id, user_id)
 );
 CREATE INDEX IF NOT EXISTS idx_devices_user ON devices(user_id, revoked_at);
+-- نقل المفاتيح بين الأجهزة (WS-3.2b): حمولة مغلّفة معتمة للمخدم — تشفير من
+-- جهاز المالك إلى جهازه الآخر: ECDH(مفتاح جهاز المرسل، مفتاح جهاز المستقبل)
+-- + AES-GCM. المخدم لا يملك أي مفتاح خاص فلا يستطيع فكها أبدًا.
+CREATE TABLE IF NOT EXISTS device_key_wraps (
+  device_id TEXT NOT NULL,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  payload TEXT NOT NULL,
+  from_device_id TEXT NOT NULL,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (device_id, user_id)
+);
 `);
 
 // ترحيل H-05: إصدار الرموز — تغيير كلمة المرور يرفع الإصدار فتُرفض كل الجلسات القديمة
@@ -165,6 +176,9 @@ try { db.exec("ALTER TABLE users ADD COLUMN totp_secret TEXT"); } catch { /* م�
 try { db.exec("ALTER TABLE users ADD COLUMN totp_enabled INTEGER NOT NULL DEFAULT 0"); } catch { /* موجود */ }
 // ترحيل WS-3.2: ربط كل جلسة بجهازها — إبطال الجهاز يبطل جلساته كلها
 try { db.exec("ALTER TABLE sessions ADD COLUMN device_id TEXT"); } catch { /* موجود */ }
+// ترحيل WS-3.2b: المفتاح العام للجهاز نفسه — يُستخدم لتغليف مفاتيح الحساب بين
+// أجهزة المالك. قابل للفراغ (أجهزة سجلت قبل هذه النسخة) حتى الدخول التالي.
+try { db.exec("ALTER TABLE devices ADD COLUMN device_public_key TEXT"); } catch { /* موجود */ }
 
 // ===== استعلامات جاهزة =====
 const stmts = {
@@ -334,23 +348,37 @@ const stmts = {
   clearRecoveryCodes: db.prepare(`DELETE FROM totp_recovery WHERE user_id = ?`),
   /* ---------------- الأجهزة (WS-3.2) ---------------- */
   insertDevice: db.prepare(
-    `INSERT OR IGNORE INTO devices (id, user_id, name, platform, created_at, last_seen_at)
-     VALUES (?, ?, ?, ?, ?, ?)`
+    `INSERT OR IGNORE INTO devices (id, user_id, name, platform, device_public_key, created_at, last_seen_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`
   ),
   // لا تُبعث جهازًا مُبطلاً — الشرط revoked_at IS NULL يمنع الإحياء الصامت
+  // COALESCE: جهاز بلا مفتاح عام (إصدار أقدم) لا يفقد ما لديه إلا عند وصول مفتاح صالح
   touchDevice: db.prepare(
-    `UPDATE devices SET name = ?, platform = ?, last_seen_at = ?
+    `UPDATE devices SET name = ?, platform = ?, device_public_key = COALESCE(?, device_public_key), last_seen_at = ?
      WHERE id = ? AND user_id = ? AND revoked_at IS NULL`
   ),
   getDeviceForUser: db.prepare(`SELECT * FROM devices WHERE id = ? AND user_id = ?`),
   listDevices: db.prepare(
-    `SELECT id, name, platform, created_at, last_seen_at FROM devices
+    `SELECT id, name, platform, device_public_key, created_at, last_seen_at FROM devices
      WHERE user_id = ? AND revoked_at IS NULL ORDER BY last_seen_at DESC LIMIT 50`
   ),
   revokeDevice: db.prepare(
     `UPDATE devices SET revoked_at = ? WHERE id = ? AND user_id = ? AND revoked_at IS NULL`
   ),
   deleteSessionsForDevice: db.prepare(`DELETE FROM sessions WHERE user_id = ? AND device_id = ?`),
+  /* ---------------- نقل المفاتيح بين الأجهزة (WS-3.2b) ---------------- */
+  upsertDeviceKeyWrap: db.prepare(
+    `INSERT INTO device_key_wraps (device_id, user_id, payload, from_device_id, updated_at)
+     VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT(device_id, user_id) DO UPDATE SET
+       payload = excluded.payload, from_device_id = excluded.from_device_id, updated_at = excluded.updated_at`
+  ),
+  getDeviceKeyWrap: db.prepare(
+    `SELECT payload, from_device_id, updated_at FROM device_key_wraps WHERE device_id = ? AND user_id = ?`
+  ),
+  deleteDeviceKeyWrap: db.prepare(`DELETE FROM device_key_wraps WHERE device_id = ? AND user_id = ?`),
+  // دوران هوية الحساب يجعل كل التغليفات القديمة ميتة (تغلّف مفتاحًا ملغى) — تُحذف
+  deleteDeviceKeyWrapsForUser: db.prepare(`DELETE FROM device_key_wraps WHERE user_id = ?`),
 };
 
 // ===== واجهات عامة =====

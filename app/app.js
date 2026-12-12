@@ -12,6 +12,8 @@ const state = {
   online: new Set(),
   replyTo: null,
   locale: localStorage.getItem("yijeeb_locale") || "ar",
+  keyWrapSynced: false, // WS-3.2b: مزامنة تغليفات المفاتيح — مرة واحدة لكل جلسة
+  keyTransferDone: false, // WS-3.2b: هذا الجهاز استلم مفاتيح الحساب من جهاز آخر
 };
 window.state = state;
 applyI18n(state.locale);
@@ -160,8 +162,57 @@ function deviceLabel() {
   const os = /Android/.test(ua) ? "Android" : /iPhone|iPad/.test(ua) ? "iOS" : /Windows/.test(ua) ? "Windows" : /Mac OS/.test(ua) ? "macOS" : /Linux/.test(ua) ? "Linux" : "";
   return [browser, os].filter(Boolean).join(" · ") || "Web";
 }
-function devicePayload() {
-  return { id: ensureDeviceId(), name: deviceLabel(), platform: (navigator.platform || "").slice(0, 40) };
+// WS-3.2b: زوج مفاتيح للجهاز نفسه — مستقل عن هوية الحساب، يبقى محليًا في
+// IndexedDB ولا يغادر المتصفح. مفتاحه العام يسجّل لدى الخادم ليُستخدم مقام
+// تغليف مفاتيح الحساب بين أجهزة المالك (النقل من جهاز إلى جهاز).
+async function ensureDeviceKeypair() {
+  let kp = null;
+  try { kp = await idbGet("deviceKeypair"); } catch { /* */ }
+  if (!kp || !kp.publicKey || !kp.privateKey) {
+    try { kp = await YijCrypto.genKeypair(); await idbPut("deviceKeypair", kp); }
+    catch { return null; }
+  }
+  return kp;
+}
+async function devicePayload() {
+  const kp = await ensureDeviceKeypair();
+  return { id: ensureDeviceId(), name: deviceLabel(), platform: (navigator.platform || "").slice(0, 40), public_key: kp ? kp.publicKey : null };
+}
+
+// WS-3.2b (المرسل): يغلّف مفاتيح الحساب إلى كل جهاز آخر مسجّل للمالك.
+// الحمولة معتمة للمخدم: ECDH(جهاز المرسل، جهاز المستقبل) + AES-GCM.
+async function syncDeviceKeys() {
+  if (!state.myKeys || state.keyWrapSynced) return;
+  try {
+    const devKp = await ensureDeviceKeypair();
+    if (!devKp) return;
+    const { devices } = await api("/api/auth/devices");
+    const targets = (devices || []).filter((d) => !d.current && d.device_public_key);
+    for (const d of targets) {
+      const payload = await YijCrypto.wrapForDevice(devKp.privateKey, devKp.publicKey, d.device_public_key, JSON.stringify(state.myKeys));
+      await api("/api/auth/devices/key-wrap", { method: "POST", body: JSON.stringify({ deviceId: d.id, fromDeviceId: ensureDeviceId(), payload }) });
+    }
+    if (targets.length) state.keyWrapSynced = true;
+  } catch { /* النقل ليس شرطًا للعمل — رمز الاستعادة يبقى المسار الاحتياطي */ }
+}
+
+// WS-3.2b (المستقبل): يفكّ مفاتيح الحساب المغلّفة لهذا الجهاز — بدل مطالبة
+// رمز الاستعادة. يُرفض أي شيء لا يطابق المفتاح العام للهوية على الخادم.
+async function tryDeviceKeyTransfer(serverPk) {
+  if (!serverPk) return false;
+  try {
+    const devKp = await ensureDeviceKeypair();
+    if (!devKp) return false;
+    const r = await api("/api/auth/devices/key-wrap", { method: "GET" }).catch(() => null);
+    if (!r || !r.payload) return false;
+    const keys = JSON.parse(await YijCrypto.unwrapFromDevice(r.payload, devKp.privateKey));
+    if (!keys || typeof keys.publicKey !== "string" || typeof keys.privateKey !== "string") return false;
+    if (keys.publicKey !== serverPk) return false; // مفاتيح لا تطابق هوية الخادم = رفض
+    state.myKeys = keys;
+    await idbPut("myKeypair", keys);
+    state.keyTransferDone = true;
+    return true;
+  } catch { return false; }
 }
 
 // ===== AUTH =====
@@ -197,7 +248,7 @@ $("auth-form").addEventListener("submit", async (e) => {
       kp = await YijCrypto.genKeypair();
     }
     const path = isRegister ? "/api/auth/register" : "/api/auth/login";
-    const body = { username: $("username").value.trim(), password: $("password").value, device: devicePayload() };
+    const body = { username: $("username").value.trim(), password: $("password").value, device: await devicePayload() };
     if (isRegister) { body.publicKey = kp.publicKey; body.locale = state.locale; }
     let data = await api(path, { method: "POST", body: JSON.stringify(body) });
     // P0-2: إذا كانت 2FA مفعلة يُطلب رمز TOTP/استرداد قبل إصدار الجلسة
@@ -220,11 +271,16 @@ $("auth-form").addEventListener("submit", async (e) => {
       const local = await idbGet("myKeypair");
       const serverPk = data.user && data.user.public_key;
       if (!local || !serverPk || local.publicKey !== serverPk) {
-        const restored = await promptRestore(serverPk);
-        if (!restored || !state.myKeys || !serverPk || state.myKeys.publicKey !== serverPk) {
-          localStorage.removeItem("yijeeb_token");
-          state.token = null;
-          throw new Error(t("restoreFail"));
+        // WS-3.2b: جهاز بلا هوية محلية — جرّب أولًا النقل المشفّر من جهاز آخر
+        // لنفس الحساب (لا مطالبة برمز الاستعادة إن نجح)
+        const transferred = await tryDeviceKeyTransfer(serverPk);
+        if (!transferred) {
+          const restored = await promptRestore(serverPk);
+          if (!restored || !state.myKeys || !serverPk || state.myKeys.publicKey !== serverPk) {
+            localStorage.removeItem("yijeeb_token");
+            state.token = null;
+            throw new Error(t("restoreFail"));
+          }
         }
       } else {
         state.myKeys = local;
@@ -296,6 +352,8 @@ async function enterApp() {
   applyI18n(state.locale);
   connectSocket();
   await loadConversations();
+  // WS-3.2b: بعد الدخول نغلّف مفاتيح الحساب لأي أجهزة جديدة سجّلت للمالك
+  await syncDeviceKeys();
 }
 
 function leaveApp() {
@@ -303,6 +361,7 @@ function leaveApp() {
   if (state.socket) state.socket.disconnect();
   state.socket = null; state.token = null; state.user = null;
   state.envCache.clear(); state.online.clear();
+  state.keyWrapSynced = false; state.keyTransferDone = false;
   localStorage.removeItem("yijeeb_token");
   $("messages").innerHTML = "";
   $("chat").classList.add("hidden");
@@ -375,6 +434,9 @@ async function loadSecurityPanel() {
   try {
     const { devices } = await api("/api/auth/devices");
     renderDevices(dev, devices || []);
+    // WS-3.2b: فتح اللوحة فرصة لإعادة المزامنة (جهاز جديد ربما سجّل بعد آخر مزامنة)
+    state.keyWrapSynced = false;
+    syncDeviceKeys();
   } catch (e) { if (dev) dev.appendChild(mkEl("p", "hint", t("connErr"))); }
 }
 
@@ -382,6 +444,8 @@ function renderDevices(box, devices) {
   if (!box) return;
   box.innerHTML = "";
   box.appendChild(mkEl("p", "hint", t("devicesTitle")));
+  box.appendChild(mkEl("p", "hint", t("devicesKeyHint")));
+  if (state.keyTransferDone) box.appendChild(mkEl("p", "hint", t("keyTransferDone")));
   if (!devices.length) { box.appendChild(mkEl("p", "hint", t("noDevices"))); return; }
   for (const d of devices) {
     const row = mkEl("div", "session-row");
@@ -389,6 +453,8 @@ function renderDevices(box, devices) {
     info.appendChild(mkEl("b", null, d.name || t("sessionUnknown")));
     const meta = [d.platform, new Date(d.last_seen_at).toLocaleString(state.locale)].filter(Boolean).join(" · ");
     info.appendChild(mkEl("small", null, meta));
+    // جهاز سُجّل بإصدار أقدم بلا مفتاح جهاز — لا يمكن نقل المفاتيح إليه قبل إعادة دخول
+    if (!d.current && !d.device_public_key) info.appendChild(mkEl("small", null, t("deviceNeedsRelogin")));
     row.appendChild(info);
     if (d.current) {
       row.appendChild(mkEl("span", "session-badge", t("deviceCurrent")));
@@ -1493,11 +1559,20 @@ $("logout").addEventListener("click", leaveApp);
     const { user } = await api("/api/auth/me");
     state.user = user;
     state.myKeys = await idbGet("myKeypair");
+    const serverPk = user.public_key;
     // إصلاح: مفتاح محلي لا يطابق المفتاح العام للخادم (تدوير من جهاز آخر/جلسة قديمة)
     // لا يصلح لفك الرسائل — نطلب الاستعادة بدل دخول صامت بمفتاح مكسور
-    if (state.myKeys && user.public_key && state.myKeys.publicKey !== user.public_key) {
-      const restored = await promptRestore(user.public_key);
-      if (!restored || !state.myKeys || state.myKeys.publicKey !== user.public_key) return;
+    if (state.myKeys && serverPk && state.myKeys.publicKey !== serverPk) {
+      // WS-3.2b: جرّب أولًا النقل المشفّر من جهاز آخر قبل مطالبة رمز الاستعادة
+      const transferred = await tryDeviceKeyTransfer(serverPk);
+      if (!transferred || state.myKeys.publicKey !== serverPk) {
+        const restored = await promptRestore(serverPk);
+        if (!restored || !state.myKeys || state.myKeys.publicKey !== serverPk) return;
+      }
+    } else if (!state.myKeys && serverPk) {
+      // WS-3.2b: جلسة سارية لكن بلا هوية محلية (IndexedDB مسح / متصفح جديد على
+      // نفس الجهاز) — النقل المشفّر يعيد المفاتيح دون أي مطالبة
+      await tryDeviceKeyTransfer(serverPk);
     }
     if (state.myKeys) await enterApp();
   } catch (err) {

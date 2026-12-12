@@ -100,6 +100,11 @@ function createSession(userId, req, deviceId = null) {
 
 /* ================== الأجهزة (WS-3.2) ================== */
 const DEVICE_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
+// مفتاح عام للجهاز (WS-3.2b): base64 قياسي بطول معقول — يُرفض الصامت إن كان تالفًا
+const DEVICE_PK_RE = /^[A-Za-z0-9+/=]+$/;
+function validDevicePublicKey(pk) {
+  return typeof pk === "string" && pk.length >= 80 && pk.length <= 400 && DEVICE_PK_RE.test(pk);
+}
 // يُسجّل جهاز العميل عند التسجيل/الدخول ويُعيده إن كان صالحًا ونشطًا، وإلا null.
 // جهاز مُبطل لا يُعاد إحياؤه — حتى بإعادة الدخول من نفس المعرف.
 function resolveDevice(userId, body) {
@@ -108,14 +113,15 @@ function resolveDevice(userId, body) {
   if (typeof d.id !== "string" || !DEVICE_ID_RE.test(d.id)) return null;
   const name = typeof d.name === "string" ? d.name.slice(0, 80) : "";
   const platform = typeof d.platform === "string" ? d.platform.slice(0, 40) : "";
+  const publicKey = validDevicePublicKey(d.public_key) ? d.public_key : null;
   const now = Date.now();
   const existing = stmts.getDeviceForUser.get(d.id, userId);
   if (existing) {
     if (existing.revoked_at) return null;
-    stmts.touchDevice.run(name, platform, now, d.id, userId);
+    stmts.touchDevice.run(name, platform, publicKey, now, d.id, userId);
     return d.id;
   }
-  stmts.insertDevice.run(d.id, userId, name, platform, now, now);
+  stmts.insertDevice.run(d.id, userId, name, platform, publicKey, now, now);
   metrics.inc("devices_registered");
   return d.id;
 }
@@ -220,6 +226,9 @@ router.post("/update-public-key", authRequired, async (req, res) => {
   stmts.updatePublicKey.run(publicKey, req.user.id);
   stmts.bumpTokenVersion.run(req.user.id);
   stmts.deleteSessionsForUser.run(req.user.id);
+  // WS-3.2b: هوية جديدة = كل تغليفات الأجهزة القديمة تغلّف مفتاحًا ملغى — تُحذف
+  // وسيعيد كل جهاز يملك الهوية الجديدة تغليفها عند أول مزامنة
+  stmts.deleteDeviceKeyWrapsForUser.run(req.user.id);
   res.json({ ok: true, relogin: true });
 });
 
@@ -269,6 +278,7 @@ router.get("/devices", authRequired, (req, res) => {
 });
 
 // فصل جهاز: يُبطل الجهاز وجميع جلساته — الجهاز الحالي = خروج فوري
+// كما يحذف حمولة مفاتيحه المغلّفة فورًا: جهاز مُفصول لا يُعاد إحياؤه ولا يُحَفَّظ له شيء
 router.delete("/devices/:id", authRequired, (req, res) => {
   const id = String(req.params.id || "");
   const r = stmts.revokeDevice.run(Date.now(), id, req.user.id);
@@ -276,8 +286,52 @@ router.delete("/devices/:id", authRequired, (req, res) => {
   const cur = req.auth.jti ? stmts.getSession.get(req.auth.jti) : null;
   const isCurrentDevice = !!(cur && cur.device_id === id);
   stmts.deleteSessionsForDevice.run(req.user.id, id);
+  stmts.deleteDeviceKeyWrap.run(req.user.id, id);
   metrics.inc("device_revocations");
   res.json({ ok: true, relogin: isCurrentDevice });
+});
+
+/* ================== نقل المفاتيح بين الأجهزة (WS-3.2b) ==================
+   جهاز المالك يغلّف مفاتيح الحساب (هويته) إلى المفتاح العام لجهاز آخر من
+   أجهزته: ECDH(جهاز المرسل، جهاز المستقبل) + AES-GCM. المخدم ينقل الحمولة
+   معتمًا فقط — لا يملك أي مفتاح خاص فلا يستطيع فكها أبدًا. تُرفض التغليفة
+   إن لم يكن المرسل/المستقبل جهازَي المالك نفسه، أو لم يطق مفتاح المرسل
+   المعلن مفتاحَ جهازه المسجّل فعليًا (سلامة السلسلة). */
+const WRAP_FIELD_RE = /^[A-Za-z0-9+/=]+$/;
+function validWrapPayload(p) {
+  if (!p || typeof p !== "object") return false;
+  return ["wrapped_key", "iv", "sender_public_key"].every((k) =>
+    typeof p[k] === "string" && p[k].length >= 16 && p[k].length <= 4096 && WRAP_FIELD_RE.test(p[k])
+  );
+}
+// المرسل يغلّف مفاتيح الحساب إلى جهاز مستقبل مسجّل لنفس المستخدم
+router.post("/devices/key-wrap", authRequired, (req, res) => {
+  const { deviceId, fromDeviceId, payload } = req.body || {};
+  if (typeof deviceId !== "string" || typeof fromDeviceId !== "string" || !validWrapPayload(payload)) {
+    metrics.inc("device_key_wrap_rejects");
+    return res.status(400).json({ error: "invalid payload" });
+  }
+  const target = stmts.getDeviceForUser.get(deviceId, req.user.id);
+  if (!target || target.revoked_at) return res.status(404).json({ error: "device not found" });
+  // جهاز بلا مفتاح عام لا يستطيع الفك أبدًا — التغليفة له بلا جدوى
+  if (!target.device_public_key) return res.status(400).json({ error: "target device has no device key" });
+  const sender = stmts.getDeviceForUser.get(fromDeviceId, req.user.id);
+  if (!sender || sender.revoked_at) return res.status(404).json({ error: "sender device not found" });
+  if (!sender.device_public_key || payload.sender_public_key !== sender.device_public_key) {
+    metrics.inc("device_key_wrap_rejects");
+    return res.status(400).json({ error: "sender key mismatch" });
+  }
+  stmts.upsertDeviceKeyWrap.run(deviceId, req.user.id, JSON.stringify(payload), fromDeviceId, Date.now());
+  metrics.inc("device_key_wraps");
+  res.json({ ok: true });
+});
+// المستقبل (الجهاز الحالي للجلسة) يجلب حمولته المغلّفة ليفكّها محليًا بمفتاح جهازه
+router.get("/devices/key-wrap", authRequired, (req, res) => {
+  const cur = req.auth.jti ? stmts.getSession.get(req.auth.jti) : null;
+  if (!cur || !cur.device_id) return res.status(404).json({ error: "no device bound to session" });
+  const row = stmts.getDeviceKeyWrap.get(cur.device_id, req.user.id);
+  if (!row) return res.status(404).json({ error: "no wrap for this device" });
+  res.json({ payload: JSON.parse(row.payload), from_device_id: row.from_device_id, updated_at: row.updated_at });
 });
 
 /* ================== 2FA / TOTP (P0-2) ================== */

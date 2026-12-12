@@ -6,7 +6,7 @@
     "start": "node server.js",
     "dev": "node --watch server.js",
     "backup": "node backup.js",
-    "test": "node --test agents/tests/test_end_to_end.js tests/auth.test.js tests/db.test.js tests/backup.test.js tests/stories.test.js tests/metrics.test.js tests/rtc.test.js tests/devices.test.js"
+    "test": "node --test agents/tests/test_end_to_end.js tests/auth.test.js tests/db.test.js tests/backup.test.js tests/stories.test.js tests/metrics.test.js tests/rtc.test.js tests/devices.test.js tests/device-keys.test.js"
   },
   "engines": {
     "node": ">=22.13.0"

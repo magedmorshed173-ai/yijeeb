@@ -66,6 +66,8 @@ function totp(secret) {
     await page.fill("#password", "secret123");
     await page.click("#auth-submit");
     await page.waitForSelector("#recovery-modal:not(.hidden)");
+    const RECOVERY_CODE = (await page.textContent("#recovery-display")).trim();
+    if (!RECOVERY_CODE || RECOVERY_CODE.length < 10) throw new Error("recovery code not shown");
     await page.check("#ack-recovery");
     await page.click("#confirm-recovery");
     await page.waitForSelector("#chat:not(.hidden)");
@@ -115,6 +117,65 @@ function totp(secret) {
     await page.click('#asst-form button[type="submit"]');
     await page.waitForFunction(() => document.querySelector("#asst-msgs")?.textContent.includes("تم تنفيذ"));
 
+    // ===== WS-3.2b: نقل المفاتيح بين الأجهزة (متصفحان حقيقيان) =====
+    // جهاز ثانٍ بلا هوية محلية: أول دخول = مسار احتياطي برمز الاستعادة (لا تغليفة بعد)
+    let dialogsB = 0;
+    const pageB = await browser.newPage();
+    pageB.on("dialog", (d) => { dialogsB++; d.accept(RECOVERY_CODE); });
+    await pageB.goto(BASE + "/");
+    await pageB.fill("#username", uname);
+    await pageB.fill("#password", "secret123");
+    await pageB.click("#auth-submit");
+    await pageB.waitForSelector("#chat:not(.hidden)");
+    if (dialogsB !== 1) throw new Error("device B first login: expected 1 recovery prompt, got " + dialogsB);
+
+    // الجهاز الأول يعيد الإقلاع فيزامن التغليفات — ننتظر ظهور تغليفة جهاز B عبر جلسة API
+    await page.reload();
+    await page.waitForSelector("#list .conv");
+    const devB = await pageB.evaluate(() => localStorage.getItem("yijeeb_device"));
+    if (!devB) throw new Error("device B id missing");
+    let wrapReady = false;
+    for (let i = 0; i < 40; i++) {
+      const lr = await fetch(BASE + "/api/auth/login", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ username: uname, password: "secret123", device: { id: devB, name: "Poll", platform: "E2E" } }),
+      });
+      const lj = await lr.json();
+      if (lj.token) {
+        const wr = await fetch(BASE + "/api/auth/devices/key-wrap", { headers: { Authorization: "Bearer " + lj.token } });
+        if (wr.ok) { wrapReady = true; break; }
+      }
+      await wait(300);
+    }
+    if (!wrapReady) throw new Error("key wrap for device B never appeared");
+
+    // الجهاز الثاني يفقد هوية الحساب المحلية ثم يدخل من جديد — هذه المرة بالنقل المشفّر
+    // (مفتاح الجهاز نفسه يبقى، فالتغليفة الموجهة لمفتاحه العام تُفك عنده فعلاً)
+    await pageB.evaluate(() => localStorage.removeItem("yijeeb_token"));
+    await pageB.evaluate(() => new Promise((res, rej) => {
+      const req = indexedDB.open("yijeeb", 1);
+      req.onupgradeneeded = () => req.result.createObjectStore("kv");
+      req.onsuccess = () => {
+        const tx = req.result.transaction("kv", "readwrite");
+        tx.objectStore("kv").delete("myKeypair");
+        tx.oncomplete = res; tx.onerror = () => rej(tx.error);
+      };
+      req.onerror = () => rej(req.error);
+    }));
+    await pageB.goto(BASE + "/");
+    await pageB.fill("#username", uname);
+    await pageB.fill("#password", "secret123");
+    await pageB.click("#auth-submit");
+    await pageB.waitForSelector("#chat:not(.hidden)");
+    if (dialogsB !== 1) throw new Error("device key transfer must not prompt dialogs, got " + dialogsB);
+
+    // لوحة الأجهزة على الجهاز الثاني: تأكيد استلام المفاتيح + أجهزة مرتبطة
+    await pageB.click("#settings-btn");
+    await pageB.click("#security-details summary");
+    await pageB.waitForFunction(() => document.querySelector("#devices-box")?.textContent.includes("تم استلام مفاتيح الحساب"));
+    await pageB.waitForFunction(() => document.querySelector("#devices-box")?.textContent.includes("الجهاز الحالي"));
+    await pageB.close();
+
     // 2FA: تفعيل + رمز TOTP + رموز استرداد
     await page.click("#settings-btn");
     await page.click("#security-details summary");
@@ -126,7 +187,7 @@ function totp(secret) {
     await page.click("#twofa-box button:has-text('تفعيل الرمز')");
     await page.waitForFunction(() => document.querySelectorAll("#twofa-box .recovery-line").length === 8);
 
-    console.log("E2E PASS — register, sessions, safety/QR, agents, 2FA");
+    console.log("E2E PASS — register, sessions, safety/QR, agents, device key transfer, 2FA");
     await browser.close();
   } catch (e) {
     console.error("E2E FAIL:", e.message);

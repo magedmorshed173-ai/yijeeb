@@ -60,6 +60,24 @@ window.YijCrypto = (() => {
     return importAesKey(b64(raw));
   }
 
+  // WS-3.2b: نقل مفاتيح الحساب بين أجهزة المالك نفسه — ECDH(جهاز المرسل، جهاز
+  // المستقبل) + AES-GCM على نص خام (JSON الهوية). المرسل يشتمّل مفتاحه العام
+  // في الحمولة ليميّز المستقبل مقام الاشتقاق، والمخدم ينقلها معتمًا فقط.
+  async function wrapForDevice(senderPrivB64, senderPubB64, targetPubB64, plaintext) {
+    const shared = await deriveShared(senderPrivB64, targetPubB64);
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const ct = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, shared, enc.encode(plaintext));
+    return { wrapped_key: b64(ct), iv: b64(iv), sender_public_key: senderPubB64 };
+  }
+  async function unwrapFromDevice(wrapped, myPrivB64) {
+    if (!wrapped || !wrapped.sender_public_key || !wrapped.wrapped_key || !wrapped.iv) throw new Error("bad wrap");
+    const shared = await deriveShared(myPrivB64, wrapped.sender_public_key);
+    const pt = await crypto.subtle.decrypt(
+      { name: "AES-GCM", iv: unb64(wrapped.iv) }, shared, unb64(wrapped.wrapped_key)
+    );
+    return dec.decode(pt);
+  }
+
   async function encryptFile(key, arrayBuffer) {
     const iv = crypto.getRandomValues(new Uint8Array(12));
     const ct = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, arrayBuffer);
@@ -114,6 +132,7 @@ window.YijCrypto = (() => {
     genKeypair, deriveShared, encrypt, decrypt,
     generateGroupKey, exportAesKey, importAesKey,
     wrapGroupKeyForMember, unwrapGroupKey,
+    wrapForDevice, unwrapFromDevice,
     encryptFile, decryptFile,
     deriveBackupKey, generateRecoveryCode, createKeyBackup, restoreFromBackup,
     sha256Hex, safetyNumber,
