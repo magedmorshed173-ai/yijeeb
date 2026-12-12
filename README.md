@@ -9,7 +9,7 @@
 تطبيق دردشة عربي خفيف وسريع: شات نصي وصوتي، رسائل صوتية، ومكالمات فيديو — بلا بطء وبلا إعلانات.
 
 [![Landing](https://img.shields.io/badge/Landing-yijeeb.vercel.app-0D9488?style=for-the-badge&logo=vercel)](https://yijeeb.vercel.app)
-[![Tests](https://img.shields.io/badge/Tests-101%2F101%20%E2%9C%93-5EEAD4?style=for-the-badge&labelColor=0F766E)](#-الاختبارات)
+[![Tests](https://img.shields.io/badge/Tests-118%2F118%20%E2%9C%93-5EEAD4?style=for-the-badge&labelColor=0F766E)](#-الاختبارات)
 [![E2E](https://img.shields.io/badge/E2E-Playwright-5EEAD4?style=for-the-badge&labelColor=0F766E)](#-الاختبارات)
 [![SAST](https://img.shields.io/badge/SAST-CodeQL-5EEAD4?style=for-the-badge&labelColor=0F766E)](.github/workflows/codeql.yml)
 [![License](https://img.shields.io/badge/License-Proprietary-042F2E?style=for-the-badge)](LICENSE)
@@ -122,6 +122,7 @@ yijeeb/
 ├── app/                ← عميل الشات PWA (يخدمه خادم الشات)
 │   ├── index.html · style.css · app.js
 │   ├── crypto.js       ← E2EE كامل بالمتصفح
+│   ├── ratchet.js      ← Double Ratchet للـDM (سرية أمامية)
 │   ├── assistant.js    ← مساعد يجيب: سياسة ← تنفيذ ← تحقق ← تدقيق (محلي)
 │   ├── i18n.js · manifest.json · sw.js
 │   └── icons/          ← 192/512
@@ -133,7 +134,7 @@ yijeeb/
 │   ├── security.js     ← Helmet + Rate limits
 │   ├── push.js         ← Web Push VAPID
 │   ├── twa.js          ← /.well-known/assetlinks.json — ربط حزمة أندرويد TWA
-│   ├── tests/          ← 47 اختبارًا (جلسات/2FA، ترقيم، نسخ، قصص E2EE، مراقبة، أجهزة، نقل المفاتيح، TWA)
+│   ├── tests/          ← 67 اختبارًا (جلسات/2FA، ترقيم، نسخ، قصص E2EE، مراقبة، أجهزة، نقل المفاتيح، TWA، Double Ratchet)
 │   └── agents/         ← إطار الوكلاء الخادمي: 22 وكيلًا (سياسة ← موافقة ← تنفيذ ← تحقق ← تدقيق)
 │       ├── core/ · execution/ · verification/
 │       ├── tests/      ← 51 اختبارًا (node:test)
@@ -204,7 +205,7 @@ JWT_SECRET=$(node -e "console.log(require('crypto').randomBytes(48).toString('he
 
 ## الاختبارات
 
-**الخادم والوكلاء**: **101/101** ✓ — `npm test` في `server/`: 51 اختبار وكلاء (منها الجدولة الكاملة) + 50 اختبار خادمًا (جلسات/2FA 8، ترقيم 4، نسخ 3، قصص E2EE 4، مراقبة 1، TURN الدوري 4، إدارة الأجهزة 10 ومنها **سقف الأجهزة بالتطريد**، **نقل المفاتيح بين الأجهزة 10 بـ WebCrypto حقيقي**، **TWA/assetlinks 6 ومنها انحدار `namespace: android_app`**).
+**الخادم والوكلاء**: **118/118** ✓ — `npm test` في `server/`: 51 اختبار وكلاء (منها الجدولة الكاملة) + 67 اختبار خادمًا (منها **Double Ratchet 17**: تدوير الجذر، خارج الترتيب، سقوف التخطي، عبث النص/الترويسة/AAD، خيوط متعددة الأجهزة) (جلسات/2FA 8، ترقيم 4، نسخ 3، قصص E2EE 4، مراقبة 1، TURN الدوري 4، إدارة الأجهزة 10 ومنها **سقف الأجهزة بالتطريد**، **نقل المفاتيح بين الأجهزة 10 بـ WebCrypto حقيقي**، **TWA/assetlinks 6 ومنها انحدار `namespace: android_app`**).
 
 **E2E متصفح**: Playwright/Chromium — تسجيل + رمز استعادة + قائمة الجلسات والأجهزة المرتبطة + **نقل مفاتيح الحساب بين متصفحين حقيقيين دون أي مطالبة** + تفعيل 2FA برمز TOTP + رقم الأمان/QR + وكلاء الخادم. **دخان HTTP**: 6/6 (قصص الجمهور المغلق + عدم تسريب المفاتيح، زوالية، إبطال الجلسة، CSP، `sw.js`).
 

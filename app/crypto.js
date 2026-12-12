@@ -29,6 +29,17 @@ window.YijCrypto = (() => {
     );
   }
 
+  // WS-3.4: بتّات ECDH الخام (قبل HKDF) — بذرة الجلسة للـDouble Ratchet.
+  // الطرفان يحصلان على القيمة نفسها حتميًا، ولا تُرسل عبر الشبكة أبدًا.
+  async function deriveSharedBits(myPrivB64, theirPubB64) {
+    const shared = await crypto.subtle.deriveBits(
+      { name: "ECDH", public: await importPub(theirPubB64) },
+      await importPriv(myPrivB64),
+      256
+    );
+    return b64(shared);
+  }
+
   async function encrypt(key, plaintext) {
     const iv = crypto.getRandomValues(new Uint8Array(12));
     const ct = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, enc.encode(plaintext));
@@ -129,7 +140,7 @@ window.YijCrypto = (() => {
   }
 
   return {
-    genKeypair, deriveShared, encrypt, decrypt,
+    genKeypair, deriveShared, deriveSharedBits, encrypt, decrypt,
     generateGroupKey, exportAesKey, importAesKey,
     wrapGroupKeyForMember, unwrapGroupKey,
     wrapForDevice, unwrapFromDevice,

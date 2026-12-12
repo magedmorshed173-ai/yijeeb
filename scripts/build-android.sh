@@ -22,6 +22,13 @@ PLACEHOLDER_HOSTNAME="app.yijeeb.example"
 PLACEHOLDER_PKG="app.yijeeb.twa"
 
 echo "== 1) عناصر النطاق ومعرّف الحزمة =="
+# نسخ احتياطية قبل أي تعديل — تُستعاد بالعناصر النائبة عند خروج السكربت
+# (حتى لا تُلزَم ملفات بنطاق إنتاجي داخل المستودع)
+TMPBACKUP="$(mktemp -d)"
+trap 'cp "$TMPBACKUP"/AndroidManifest.xml "$ROOT/android/app/src/main/AndroidManifest.xml" 2>/dev/null; cp "$TMPBACKUP"/strings.xml "$ROOT/android/app/src/main/res/values/strings.xml" 2>/dev/null; cp "$TMPBACKUP"/twa-manifest.json "$ROOT/android/twa-manifest.json" 2>/dev/null; rm -rf "$TMPBACKUP"' EXIT
+cp android/app/src/main/AndroidManifest.xml "$TMPBACKUP/" 2>/dev/null
+cp android/app/src/main/res/values/strings.xml "$TMPBACKUP/" 2>/dev/null
+cp android/twa-manifest.json "$TMPBACKUP/" 2>/dev/null
 if [[ -n "${YIJEEB_HOST:-}" ]]; then
   # اسم المضيف المجرد (بلا مخطط ولا مائل نهائي) لسمة android:host
   HOST_NAME="${YIJEEB_HOST#http://}"; HOST_NAME="${HOST_NAME#https://}"; HOST_NAME="${HOST_NAME%%/*}"
@@ -65,12 +72,31 @@ else
   echo "== 3) البناء اليدوي gradle عبر الـWrapper المضمّن (يتطلب ANDROID_HOME) =="
   : "${ANDROID_HOME:?ANDROID_HOME مطلوب للبناء اليدوي}"
   (cd android && ./gradlew --no-daemon assembleRelease)
-  APK="$ROOT/android/app/build/outputs/apk/release/app-release.apk"
+  APK="$ROOT/android/app/build/outputs/apk/release/app-release-unsigned.apk"
+  [[ -f "$APK" ]] || APK="$ROOT/android/app/build/outputs/apk/release/app-release.apk"
 fi
 
 echo "== 4) التوقيع والبصمة =="
 if [[ -n "${ANDROID_KEYSTORE:-}" && -f "$ANDROID_KEYSTORE" ]]; then
   echo "   keystore: $ANDROID_KEYSTORE (alias: ${ANDROID_KEY_ALIAS:-yijeeb})"
+  : "${ANDROID_KEYSTORE_PASS:?ANDROID_KEYSTORE_PASS مطلوب للتوقيع}"
+  # apksigner من build-tools المثبتة (توقيع v1+v2 يفحصه apksigner verify)
+  APKSIGNER="$(ls -1 "${ANDROID_HOME:-}"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -1 || true)"
+  if [[ -n "$APKSIGNER" && "${ANDROID_BUILD_MODE:-bubblewrap}" != "bubblewrap" ]]; then
+    UNSIGNED="$APK"
+    APK="${APK%-unsigned.apk}-signed.apk"
+    cp "$UNSIGNED" "$APK"
+    "$APKSIGNER" sign \
+      --ks "$ANDROID_KEYSTORE" --ks-key-alias "${ANDROID_KEY_ALIAS:-yijeeb}" \
+      --ks-pass "pass:${ANDROID_KEYSTORE_PASS}" \
+      ${ANDROID_KEY_PASS:+--key-pass "pass:$ANDROID_KEY_PASS"} \
+      --out "$APK" "$UNSIGNED"
+    "$APKSIGNER" verify --print-certs "$APK" | sed 's/^/   /'
+    rm -f "$UNSIGNED"
+    echo "   ✓ موقّع ومُتحقق: $APK"
+  else
+    echo "   (التوقيع تم عبر bubblewrap أو apksigner غير متوفر — التحقق بـ apksigner verify)"
+  fi
   KEYTOOL="$(command -v keytool || true)"
   if [[ -z "$KEYTOOL" && -n "${JAVA_HOME:-}" ]]; then KEYTOOL="$JAVA_HOME/bin/keytool"; fi
   "$KEYTOOL" -list -v -keystore "$ANDROID_KEYSTORE" \

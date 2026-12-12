@@ -1,6 +1,6 @@
-const CACHE = "yijeeb-v9";
+const CACHE = "yijeeb-v10";
 // أصول التطبيق — تُطابق بتجاهل سلسلة الاستعلام (?v=) حتى لا تفوت نسخة مُسمّاة
-const ASSETS = ["/", "/index.html", "/style.css", "/app.js", "/i18n.js", "/crypto.js", "/vendor/qrcode.js", "/assistant.js", "/agents.js", "/manifest.json", "/icons/icon-192.png", "/icons/icon-512.png"];
+const ASSETS = ["/", "/index.html", "/style.css", "/app.js", "/i18n.js", "/crypto.js", "/ratchet.js", "/vendor/qrcode.js", "/assistant.js", "/agents.js", "/manifest.json", "/icons/icon-192.png", "/icons/icon-512.png"];
 
 self.addEventListener("install", (e) => e.waitUntil(caches.open(CACHE).then((c) => c.addAll(ASSETS)).then(() => self.skipWaiting())));
 self.addEventListener("activate", (e) => e.waitUntil(

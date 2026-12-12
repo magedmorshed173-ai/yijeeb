@@ -74,6 +74,9 @@ ufw allow 49160:49200/udp
 ## 7) بديل بلا Docker (systemd)
 
 ```bash
+# تحقق تشغيلي بعد التشغيل (نقطة الإعدادات + التوقيع + وصول UDP):
+#   BASE=https://<نطاقك> TOKEN='<رمز مستخدم>' RTC_TURN_SECRET='<السر>' \
+#     ./scripts/verify-turn.sh
 sudo apt install -y coturn && sudo systemctl enable --now coturn
 # /etc/turnserver.conf:
 #   realm=example.com
@@ -110,3 +113,17 @@ curl -s https://<نطاقك>/.well-known/assetlinks.json | python3 -m json.tool
 الـRTC (`RTC_STUN`/`RTC_TURN`/`RTC_TURN_SECRET`/`RTC_TURN_TTL`)،
 والأندرويد (`ANDROID_PACKAGE_NAME`/`ANDROID_CERT_FINGERPRINTS`)،
 وسقف الأجهزة (`DEVICE_LIMIT` — افتراضي 20، تجاوزه يُبطّل الأقدم استخدامًا).
+
+
+## 8) المراقبة والتنبيهات (P1-5)
+
+- `GET /health` — فحص حيّ خفيف (بدون مفتاح)؛ مخصص لفحوص المنصة.
+- `GET /health/deep?key=METRICS_KEY` — فحص عميق: سلامة `PRAGMA integrity_check`،
+  حجم قاعدة البيانات، ذاكرة العملية، المساحة الحرة، نسبة أخطاء 5xx. يعيد
+  `{"ok": bool, "checks": [...]}` — اربطه بمراقب خارجي (UptimeRobot وغيره).
+- `GET /metrics?key=METRICS_KEY` — عدّادات تشغيل (طلبات، رسائل، مقابس، أخطاء).
+- **حلقة تنبيهات داخلية**: كل دقيقة (قابلة للضبط `ALERT_INTERVAL_MS`) تفحص
+  الحدود نفسها وتُنبّه عبر `ALERT_WEBHOOK_URL` (Slack/Discord/أي JSON POST)
+  وبسجل منظّم. تهدئة لكل سبق (`ALERT_COOLDOWN_MS`) تمنع الإغراق.
+  لتعطيل الحلقة: `ALERTS_ENABLED=0`.
+- قاعدة عامة: وجّه فحص المنصة إلى `/health` وفحص العمق للجدولة الدورية.

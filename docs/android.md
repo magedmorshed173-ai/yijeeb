@@ -151,3 +151,34 @@ adb shell pm get-app-links app.yijeeb.twa   # الحالة المطلوبة: ver
 | «App not installed» عند تثبيت فوق إصدار موقّع مختلف | توقيع مختلف | أزل القديم: `adb uninstall app.yijeeb.twa` |
 | `Android resource linking failed: style/Theme.AppCompat... not found` عند الربط | appcompat غير معلن في `app/build.gradle` | هو معلن الآن — لا تحذف `androidx.appcompat:appcompat` من التبعيات |
 | البناء يتوقف بـ429 من `repo.maven.apache.org` | حد معدل مؤقت من Maven Central | انتظر دقيقة وأعد `./gradlew assembleDebug` — المخزن يحتفظ بما نُزّل |
+
+
+## التوقيع الإنتاجي (Release) — WS-3.1
+
+المسار الكامل من مفاتيح صفرية إلى حزمة موقعة:
+
+```bash
+# 1) مخزن مفاتيح إنتاجي (PKCS12، RSA-2048، 10000 يوم) — خارج المستودع حصرًا
+ANDROID_KEYSTORE=/secure/yijeeb-android.keystore \
+ANDROID_KEYSTORE_PASS='<سر بحد أدنى 16 محرفًا>' \
+  ./scripts/generate-keystore.sh
+
+# 2) بناء وتوقيع release للنطاق الإنتاجي (يستخدم apksigner تلقائيًا)
+ANDROID_BUILD_MODE=gradle ANDROID_HOME=<مسار-SDK> \
+ANDROID_KEYSTORE=/secure/yijeeb-android.keystore \
+ANDROID_KEYSTORE_PASS='<السر>' \
+YIJEEB_HOST=https://<نطاقك> ANDROID_PACKAGE_NAME=app.yijeeb.twa \
+  ./scripts/build-android.sh
+
+# 3) ربط الخادم: البصمة المطبوعة تضاف إلى بيئة النشر (إلى جانب بصمة debug إن وجدت)
+#    ANDROID_CERT_FINGERPRINTS=<بصمة release>,<بصمة debug>
+#    ثم أعد النشر وتحقق: curl -s https://<نطاقك>/.well-known/assetlinks.json | python3 -m json.tool
+```
+
+ملاحظات حرجة:
+- **افقد المفتاح = افقد التحديثات**: لا يمكن نشر تحديث بنفس `applicationId` بشهادة أخرى.
+  احتفظ بنسخة احتياطية من المخزن والسر في مكان آمن (مدير أسرار، لا مستودع كود).
+- lintVital معطلة لحزمة TWA (`lint { checkReleaseBuilds false }`) — التحقق الفعلي:
+  `apksigner verify --print-certs` واختبار تثبيت حقيقي.
+- متغيرات gradle: `ANDROID_KEYSTORE_PASSWORD`/`ANDROID_KEY_PASSWORD` للتوقيع عبر
+  signingConfig، بينما `ANDROID_KEYSTORE_PASS` لـ apksigner في السكربت.

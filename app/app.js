@@ -14,6 +14,7 @@ const state = {
   locale: localStorage.getItem("yijeeb_locale") || "ar",
   keyWrapSynced: false, // WS-3.2b: مزامنة تغليفات المفاتيح — مرة واحدة لكل جلسة
   keyTransferDone: false, // WS-3.2b: هذا الجهاز استلم مفاتيح الحساب من جهاز آخر
+  ratchetReady: false, // WS-3.4: خيط الرتشة للمحادثة الحالية جاهز للإرسال
 };
 window.state = state;
 applyI18n(state.locale);
@@ -133,11 +134,134 @@ function trError(m) {
 }
 
 // ===== envelope E2EE =====
+// WS-3.4: محادثات DM تُغلّف عبر Double Ratchet (سرية أمامية) — الخادم ينقل
+// الحمولة معتمًا؛ الترويسة داخل حقل النص بشكل JSON{v:2}، والباقي بالمسار القديم.
+function ratchetSKFor(conv) {
+  return YijCrypto.deriveSharedBits(state.myKeys.privateKey, conv.peerPublicKey);
+}
+function myThreadId() { return ensureDeviceId(); }
+
+// يبني خيط الجهاز المحلي عند فتح DM — يُنشأ مرة واحدة ويُخزّن محليًا فقط
+async function ensureRatchetThreads(conv) {
+  if (!conv || conv.type !== "dm" || !conv.peerPublicKey || !state.myKeys || typeof YijRatchet === "undefined") return false;
+  try {
+    const sk = await ratchetSKFor(conv);
+    let mine = YijRatchet.loadState(conv.id, myThreadId());
+    if (!mine) {
+      mine = await YijRatchet.initInitiator(sk, conv.peerPublicKey);
+      YijRatchet.saveState(conv.id, myThreadId(), mine);
+    }
+    YijRatchet.trimThreads(conv.id, [myThreadId()]);
+    return true;
+  } catch (e) { console.error("ratchet init:", e); return false; }
+}
+
+async function sealRatchet(conv, obj) {
+  const st = YijRatchet.loadState(conv.id, myThreadId());
+  if (!st || !YijRatchet.canSend(st)) return null;
+  const wire = await YijRatchet.ratchetEncrypt(st, myThreadId(), JSON.stringify(obj), String(conv.id));
+  YijRatchet.saveState(conv.id, myThreadId(), st);
+  // سجل المرسل: مفتاح هذه الرسالة محليًا فقط — لفك صدى رسالتك وتاريخك بعد التحديث.
+  // لا يُرسل عبر الشبكة ولا يظهر في الحاوية المُرمّزة؛ الحد يمنع نمو المخزن بلا سقف.
+  try {
+    const k = `yijeeb-dr-mk:${conv.id}`;
+    const log = JSON.parse(localStorage.getItem(k) || "[]");
+    log.push({ t: wire.t, n: wire.rh.n, dh: wire.rh.dh, mk: wire.mk });
+    while (log.length > 300) log.shift();
+    localStorage.setItem(k, JSON.stringify(log));
+  } catch { /* سجل اختياري — فشله لا يمنع الإرسال */ }
+  // الحاوية الخارجية: JSON{v:2,w} مُرمّز base64 (بلا mk أبدًا) — b64 على بايتات لا سلسلة
+  const container = JSON.stringify({ v: 2, w: { t: wire.t, rh: wire.rh, ct: wire.ct, iv: wire.iv } });
+  return { ciphertext: YijCrypto.b64(new TextEncoder().encode(container)), iv: wire.iv };
+}
+
+// فك رسالة أرسلتها أنت (صدى أو تاريخ) من سجل المرسل المحلي — لا يمس حالة الرتشة إطلاقًا
+async function openOwnRatchet(m, wire) {
+  const conv = state.activeConv;
+  if (!conv || typeof YijRatchet === "undefined") return null;
+  try {
+    const k = `yijeeb-dr-mk:${conv.id}`;
+    const log = JSON.parse(localStorage.getItem(k) || "[]");
+    const hit = log.find((e) => e.t === wire.t && e.n === wire.rh.n && e.dh === wire.rh.dh);
+    if (!hit) return null;
+    const pt = await YijRatchet.decryptWithStoredMk(hit.mk, wire.ct, wire.iv, String(conv.id), wire.rh);
+    return JSON.parse(pt);
+  } catch (e) {
+    console.warn("own ratchet decrypt failed:", e && e.message);
+    return null;
+  }
+}
+
+// سجل الاستلام المحلي: مفاتيح الرسائل المستلمة (مغطاة بسقف) — يسمح بإعادة فك
+// التاريخ بعد التحديث دون إعادة استهلاك سلاسل الرتشة (إعادة تشغيل آمنة)
+function recvLogKey(convId) { return `yijeeb-dr-rk:${convId}`; }
+function recvLogGet(convId) {
+  try { return JSON.parse(localStorage.getItem(recvLogKey(convId)) || "[]"); } catch { return []; }
+}
+function recvLogPush(convId, entry) {
+  try {
+    const log = recvLogGet(convId);
+    log.push(entry);
+    while (log.length > 300) log.shift();
+    localStorage.setItem(recvLogKey(convId), JSON.stringify(log));
+  } catch { /* سجل اختياري */ }
+}
+
+async function openRatchet(m, wire) {
+  const conv = state.activeConv;
+  if (!conv || conv.type !== "dm" || !state.myKeys || typeof YijRatchet === "undefined") return null;
+  if (m.conversationId != null && String(m.conversationId) !== String(conv.id)) return null;
+  try {
+    // إعادة تشغيل (تاريخ/تحديث): مفتاح مستلم سابقًا موجود في السجل → فك مباشر بلا مساس بالسلاسل
+    const hit = recvLogGet(conv.id).find((e) => e.t === wire.t && e.n === wire.rh.n && e.dh === wire.rh.dh);
+    if (hit) {
+      const pt = await YijRatchet.decryptWithStoredMk(hit.mk, wire.ct, wire.iv, String(conv.id), wire.rh);
+      return JSON.parse(pt);
+    }
+    const sk = await ratchetSKFor(conv);
+    let st = YijRatchet.loadState(conv.id, wire.t);
+    if (!st) {
+      st = await YijRatchet.initResponder(sk, state.myKeys);
+    }
+    const out = {};
+    const pt = await YijRatchet.ratchetDecrypt(st, wire.t, wire.rh, wire.ct, wire.iv, String(conv.id), out);
+    YijRatchet.saveState(conv.id, wire.t, st);
+    if (out.mk) recvLogPush(conv.id, { t: wire.t, n: wire.rh.n, dh: wire.rh.dh, mk: out.mk });
+    return JSON.parse(pt);
+  } catch (e) {
+    console.warn("ratchet decrypt failed:", e && e.message);
+    return null;
+  }
+}
+
 async function sealEnvelope(obj) {
+  const conv = state.activeConv;
+  if (state.ratchetReady && conv && conv.type === "dm") {
+    try {
+      const sealed = await sealRatchet(conv, obj);
+      if (sealed) return sealed;
+    } catch (e) {
+      // فشل الرتشة لا يمنع الإرسال — سقوط آمن للمسار الثابت
+      console.warn("ratchet seal failed, legacy fallback:", e && e.message);
+    }
+  }
   return YijCrypto.encrypt(state.activeKey, JSON.stringify(obj));
 }
 async function openEnvelope(m) {
   if (state.envCache.has(m.id)) return state.envCache.get(m.id);
+  // WS-3.4: نميّز رسائل الرتشة دون أي فك — حقل النص المعتم هو base64(JSON{v:2})
+  try {
+    const outer = JSON.parse(new TextDecoder().decode(YijCrypto.unb64(m.ciphertext)));
+    if (outer && outer.v === 2 && outer.w && outer.w.rh) {
+      // رسالتي أنا → سجل المرسل المحلي؛ رسالة الطرف → حالة الرتشة.
+      // التمييز بمعرّف الخيط نفسه (t = جهازي) يحمي من صدى التعديلات (بلا senderId)
+      // الذي كان سيخطو رتشة جهاز الطرف خطأً فيُفسد جلستها.
+      const isMine = (m.senderId != null && state.user && m.senderId === state.user.id) || outer.w.t === myThreadId();
+      const env = isMine ? await openOwnRatchet(m, outer.w) : await openRatchet(m, outer.w);
+      if (env) state.envCache.set(m.id, env);
+      return env;
+    }
+  } catch { /* ليس شكل رتشة — مسار قديم */ }
   if (!state.activeKey) return null;
   try {
     const env = JSON.parse(await YijCrypto.decrypt(state.activeKey, m.ciphertext, m.iv));
@@ -585,13 +709,12 @@ function connectSocket() {
 
   state.socket.on("message:edited", async ({ id, ciphertext, iv }) => {
     const el = document.querySelector(`[data-mid="${id}"]`);
-    if (!el || !state.activeKey) return;
-    try {
-      const env = JSON.parse(await YijCrypto.decrypt(state.activeKey, ciphertext, iv));
-      state.envCache.set(id, env);
-      const span = el.querySelector(".text");
-      if (span) span.textContent = env.x || "";
-    } catch {}
+    if (!el || !state.activeConv) return;
+    const env = await openEnvelope({ id, ciphertext, iv, conversationId: state.activeConv.id });
+    if (!env) return;
+    state.envCache.set(id, env);
+    const span = el.querySelector(".text");
+    if (span) span.textContent = env.x || "";
   });
 
   state.socket.on("typing", ({ name, isTyping, conversationId }) => {
@@ -705,6 +828,7 @@ function renderList() {
 async function openConversation(conv) {
   state.activeConv = conv;
   state.activeKey = null;
+  state.ratchetReady = false;
   state.replyTo = null;
   $("reply-bar").classList.add("hidden");
   $("list").classList.add("hidden");
@@ -733,6 +857,8 @@ async function openConversation(conv) {
     updateDmStatus();
     if (conv.peerPublicKey) {
       state.activeKey = await YijCrypto.deriveShared(state.myKeys.privateKey, conv.peerPublicKey);
+      // WS-3.4: تجهيز خيط الرتشة المحلي — الإرسال عبر الرتشة إن نجح، وإلا مسار ثابت
+      state.ratchetReady = await ensureRatchetThreads(conv);
     }
   } else {
     $("status").textContent = t("membersCount", conv.members);
@@ -1007,8 +1133,12 @@ async function editMessage(m, env, msgEl) {
   const newText = prompt(t("editPrompt"), current);
   if (!newText || newText === current || !state.activeKey) return;
   const newEnv = { k: "text", x: newText.trim(), r: env.r || null };
-  const { ciphertext, iv } = await YijCrypto.encrypt(state.activeKey, JSON.stringify(newEnv));
+  const { ciphertext, iv } = await sealEnvelope(newEnv);
   state.socket.emit("message:edit", { messageId: m.id, ciphertext, iv });
+  // تحديث محلي فوري — صدى message:edited لرسالتي قد لا يُفك (مفتاحها في سجل مرسلي)
+  state.envCache.set(m.id, newEnv);
+  const span = msgEl.querySelector(".text");
+  if (span) span.textContent = newEnv.x;
 }
 
 // ===== SEND =====
@@ -1092,7 +1222,7 @@ async function sendFile(file, kind, extra = {}) {
       mime: file.type || "application/octet-stream", size: file.size,
       attachmentId, fileIv, ...extra,
     };
-    const { ciphertext: msgCt, iv: msgIv } = await YijCrypto.encrypt(state.activeKey, JSON.stringify({ ...env, k: kind }));
+    const { ciphertext: msgCt, iv: msgIv } = await sealEnvelope({ ...env, k: kind });
     state.socket.emit("message", {
       conversationId: state.activeConv.id, ciphertext: msgCt, iv: msgIv, type: kind,
       attachmentId, key_version: state.activeConv.type === "dm" ? 1 : (state.activeKeyVersion || 1),

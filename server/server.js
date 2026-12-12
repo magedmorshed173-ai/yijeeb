@@ -11,6 +11,7 @@ const push = require("./push");
 const metrics = require("./metrics");
 const rtc = require("./rtc");
 const twa = require("./twa");
+const alerts = require("./alerts");
 
 push.init();
 
@@ -61,6 +62,14 @@ app.use("/api/auth", authRouter);
 // ===== Health + Stats =====
 // إصلاح N-10 (مراجعة v2.0): بلا إحصاءات أعمال للعامة — العدود المحمية خلف /api/stats
 app.get("/health", (_q, res) => res.json({ ok: true, app: "yijeeb-chat", uptime: process.uptime() }));
+
+// P1-5: فحص عميق — سلامة DB، الذاكرة، المساحة، نسبة الأخطاء (محمي بنفس مفتاح /metrics)
+app.get("/health/deep", (req, res) => {
+  if (process.env.METRICS_KEY && req.query.key !== process.env.METRICS_KEY) return res.status(403).json({ error: "forbidden" });
+  const report = alerts.collectChecks({ db, dbPath, counters: metrics.counters });
+  const failed = report.checks.filter((c) => !c.ok);
+  res.json({ ok: failed.length === 0, app: "yijeeb-chat", uptime: process.uptime(), checks: report.checks });
+});
 
 app.get("/api/stats", (req, res) => {
   const key = req.query.key;
@@ -618,6 +627,11 @@ server.listen(PORT, () => {
   console.log(`Yijeeb chat on http://localhost:${PORT}`);
   console.log(`DB: ${dbPath}`);
 });
+
+// P1-5: حلقة المراقبة الدورية — فحص DB/ذاكرة/مساحة/أخطاء + تنبيهات (webhook أو سجل)
+if ((process.env.ALERTS_ENABLED || "1") !== "0") {
+  alerts.startMonitoring({ db, dbPath, counters: metrics.counters });
+}
 
 // إصلاح H-03/M-08: مسح دوري — رسائل زوالية منتهية وقصص منتهية تُحذف من القاعدة
 // حتى بعد إعادة التشغيل (المؤقت في الذاكرة وحده يفقد المهام عند restart فتنجو الزوالية)

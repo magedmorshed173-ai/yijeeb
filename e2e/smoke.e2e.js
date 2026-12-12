@@ -176,6 +176,103 @@ function totp(secret) {
     await pageB.waitForFunction(() => document.querySelector("#devices-box")?.textContent.includes("الجهاز الحالي"));
     await pageB.close();
 
+    // ===== WS-3.4: Double Ratchet — DM بين متصفحين حقيقيين =====
+    const rts = "rt" + Date.now().toString(36);
+    const page2 = await browser.newPage();
+    for (const p of [page, page2]) {
+      p.on("console", (msg) => { logs += `[console:${msg.type()}] ${msg.text()}\n`; });
+      p.on("pageerror", (err) => { logs += `[pageerror] ${err.message}\n`; });
+      p.on("socket-message-reject", () => { logs += "[reject]\n"; });
+    }
+    await page2.goto(BASE + "/");
+    await page2.click('[data-mode="register"]');
+    await page2.fill("#username", rts);
+    await page2.fill("#password", "secret123");
+    await page2.click("#auth-submit");
+    await page2.waitForSelector("#chat:not(.hidden)");
+    await page2.check("#ack-recovery");
+    await page2.click("#confirm-recovery");
+    await page2.waitForSelector("#chat:not(.hidden)");
+    const tokenB = await page2.evaluate(() => localStorage.getItem("yijeeb_token"));
+    if (!tokenB) throw new Error("no token B for ratchet test");
+
+    // محادثة DM من A إلى B — الطرفان بمفاتيح WebCrypto حقيقية
+    const dm = await fetch(BASE + "/api/conversations", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: "Bearer " + tokenA },
+      body: JSON.stringify({ type: "dm", members: [rts] }),
+    });
+    const dmId = (await dm.json()).id;
+    if (!dmId) throw new Error("ratchet DM not created");
+
+    // A يفتح المحادثة (تظهر باسم الطرف rts) — B يفتحها (تظهر باسم الطرف uname)
+    await page.reload();
+    await page.waitForSelector("#list .conv");
+    await page.click(`#list .conv:has-text("${rts}")`);
+    await page.waitForSelector("#chat-area:not(.hidden)");
+    await page.waitForFunction(() => window.state && window.state.activeKey && window.state.activeConv && window.state.socket && window.state.socket.connected);
+    await page2.reload();
+    await page2.waitForSelector("#list .conv");
+    await page2.click("#list .conv");
+    await page2.waitForSelector("#chat-area:not(.hidden)");
+    await page2.waitForFunction(() => window.state && window.state.activeKey && window.state.activeConv && window.state.socket && window.state.socket.connected);
+    // A يرسل عبر الرتشة → B يفك ويعرض الصريح
+    const secretA = "رسالة سرية عبر الرتشة " + Date.now();
+    await page.fill("#msg-input", secretA);
+    await page.click('#send-form button[type="submit"]');
+    // انتظار ظهور الرسالة في سجل الخادم (يرسل المرسل أيضًا رسالته عبر البث)
+    await page.waitForFunction((s) => document.querySelector("#messages")?.textContent.includes(s), secretA);
+    await page2.waitForFunction((s) => document.querySelector("#messages")?.textContent.includes(s), secretA);
+    // B يرد → A يفك ويعرض الصريح (خطوة الرتشة المعاكسة)
+    const secretB = "رد مشفر بارتشة " + Date.now();
+    await page2.fill("#msg-input", secretB);
+    await page2.click('#send-form button[type="submit"]');
+    try {
+      const h0 = await fetch(BASE + `/api/conversations/${dmId}/messages`, { headers: { Authorization: "Bearer " + tokenA } });
+      const j0 = await h0.json();
+      logs += `[diag] history count=${j0.messages.length} types=${j0.messages.map((m) => m.type).join(",")}\n`;
+      const bMsg = j0.messages.find((m) => m.senderId !== undefined && m.senderName === rts);
+      if (bMsg) {
+        const dec = Buffer.from(bMsg.ciphertext, "base64").toString("utf8");
+        logs += `[diag] B wire: ${dec.slice(0, 120)}\n`;
+      } else {
+        logs += "[diag] B reply NOT in history\n";
+      }
+    } catch (de) { logs += "[diag] history fetch failed: " + de.message + "\n"; }
+    await page.waitForFunction((s) => document.querySelector("#messages")?.textContent.includes(s), secretB);
+
+    // التحقق السلكي: رسالة DM على الخادم بصيغة v:2 (الترويسة داخل الحمولة المعتمة)
+    const hist = await fetch(BASE + `/api/conversations/${dmId}/messages`, {
+      headers: { Authorization: "Bearer " + tokenA },
+    });
+    const histJson = await hist.json();
+    const wireMsgs = histJson.messages.filter((m) => m.type === "text");
+    if (!wireMsgs.length) throw new Error("no wire messages");
+    const decoded = Buffer.from(wireMsgs[0].ciphertext, "base64").toString("utf8");
+    const outer = JSON.parse(decoded);
+    if (outer.v !== 2 || !outer.w || !outer.w.rh || !outer.w.rh.dh) throw new Error("wire is not ratchet v:2: " + decoded.slice(0, 60));
+    // حالة الرتشة مخزنة محليًا لدى الطرفين ولم تغادر المتصفح
+    for (const p of [page, page2]) {
+      const hasState = await p.evaluate(() => Object.keys(localStorage).some((k) => k.startsWith("yijeeb-dr:")));
+      if (!hasState) throw new Error("ratchet state missing locally");
+    }
+    // استمرارية: إعادة تحميل الطرفين وفتح المحادثة — التاريخ (رسالتي + رسالة الطرف) يُفك من الحالة المحلية
+    await page.reload();
+    await page.waitForSelector("#list .conv");
+    await page.click(`#list .conv:has-text("${rts}")`);
+    await page.waitForFunction((s) => document.querySelector("#messages")?.textContent.includes(s), secretA);
+    await page.waitForFunction((s) => document.querySelector("#messages")?.textContent.includes(s), secretB);
+    await page2.reload();
+    await page2.waitForSelector("#list .conv");
+    await page2.click("#list .conv");
+    await page2.waitForFunction((s) => document.querySelector("#messages")?.textContent.includes(s), secretA);
+    await page2.waitForFunction((s) => document.querySelector("#messages")?.textContent.includes(s), secretB);
+    await page2.close();
+
+    // عودة A لقائمة المحادثات حتى يتابع قسم 2FA من الواجهة الرئيسية
+    await page.click("#back");
+    await page.waitForSelector("#list:not(.hidden)");
+
     // 2FA: تفعيل + رمز TOTP + رموز استرداد
     await page.click("#settings-btn");
     await page.click("#security-details summary");
@@ -187,11 +284,21 @@ function totp(secret) {
     await page.click("#twofa-box button:has-text('تفعيل الرمز')");
     await page.waitForFunction(() => document.querySelectorAll("#twofa-box .recovery-line").length === 8);
 
-    console.log("E2E PASS — register, sessions, safety/QR, agents, device key transfer, 2FA");
+    console.log("E2E PASS — register, sessions, safety/QR, agents, device key transfer, 2FA, double ratchet");
     await browser.close();
   } catch (e) {
     console.error("E2E FAIL:", e.message);
-    console.error(logs.slice(-2000));
+    console.error((e.stack || "").split("\n").slice(0, 4).join("\n"));
+    try {
+      const dump = async (name, p) => {
+        try {
+          const html = await p.evaluate(() => (document.querySelector("#messages")?.innerHTML || "").slice(-600));
+          console.error(`[dump ${name}]`, html.replace(/<[^>]+>/g, " ").slice(-400));
+        } catch (de) { console.error(`[dump ${name}] unavailable:`, de.message); }
+      };
+      await dump("A", page); if (page2) await dump("B", page2);
+    } catch { /* */ }
+    console.error("LOGS:", logs.slice(-3000));
     try { await browser.close(); } catch { /* */ }
     process.exitCode = 1;
   } finally {
