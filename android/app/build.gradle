@@ -50,4 +50,6 @@ android {
 
 dependencies {
     implementation 'com.google.androidbrowserhelper:androidbrowserhelper:2.5.0'
+    // سمة الإطلاق Theme.AppCompat.DayNight.NoActionBar في styles.xml تتطلب appcompat
+    implementation 'androidx.appcompat:appcompat:1.6.1'
 }

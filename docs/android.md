@@ -61,6 +61,24 @@ export ANDROID_KEY_PASSWORD=...
 # الناتج: app/build/outputs/apk/release/app-release.apk
 ```
 
+### بناء تجريبي سريع (debug)
+
+للتجربة على الجهاز دون إعداد مفاتيح إصدار — توقيعه آلي من `~/.android/debug.keystore`
+ويُثبَّت مباشرة:
+
+```bash
+cd android
+export ANDROID_HOME=/path/to/android-sdk
+./gradlew assembleDebug
+# الناتج: app/build/outputs/apk/debug/app-debug.apk
+
+# بصمة شهادة الـdebug (تُضاف إلى ANDROID_CERT_FINGERPRINTS لتحقق كامل):
+apksigner verify --print-certs app/build/outputs/apk/debug/app-debug.apk | grep SHA-256
+```
+
+> بناء الـdebug يفتح النطاق الموجود في `twa-manifest.json` — استبدله أولًا
+> (`YIJEEB_HOST=... ./scripts/build-android.sh`) أو انشر النطاق الفعلي قبل التجربة.
+
 > **تنبيه معرّف الحزمة:** `ANDROID_PACKAGE_NAME` على الخادم يجب أن يطابق `applicationId`
 > في `android/app/build.gradle` حرفيًا — وإلا يفشل تحقق assetlinks حتى مع بصمات صحيحة.
 > سكربت البناء يستبدل المعرّف تلقائيًا من `ANDROID_PACKAGE_NAME`.
@@ -129,3 +147,5 @@ adb shell pm get-app-links app.yijeeb.twa   # الحالة المطلوبة: ver
 | الملف يعيد `[]` | متغيرات البيئة غير مضبوطة/غير منشورة | راجع `.env` وأعد نشر الخادم |
 | أيقونة تظهر مقصوصة | أيقونة بلا maskable | استخدم `icon-512-maskable.png` في bubblewrap (المضبوطة افتراضيًا) |
 | «App not installed» عند تثبيت فوق إصدار موقّع مختلف | توقيع مختلف | أزل القديم: `adb uninstall app.yijeeb.twa` |
+| `Android resource linking failed: style/Theme.AppCompat... not found` عند الربط | appcompat غير معلن في `app/build.gradle` | هو معلن الآن — لا تحذف `androidx.appcompat:appcompat` من التبعيات |
+| البناء يتوقف بـ429 من `repo.maven.apache.org` | حد معدل مؤقت من Maven Central | انتظر دقيقة وأعد `./gradlew assembleDebug` — المخزن يحتفظ بما نُزّل |
