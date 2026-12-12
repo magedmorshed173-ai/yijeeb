@@ -29,13 +29,15 @@ function fingerprintList(env) {
 }
 
 // البيان النهائي: بلا حزمة أو بلا بصمات صالحة = [] (لا شيء يُدّعى)
+// ملاحظة حرجة: target.namespace = "android_app" إلزامي — بدونه يُفسَّر الهدف
+// كموقع ويب (namespace="web") ويفشل تحقق App Links مهما صحت البصمات.
 function assetLinksStatement(env) {
   const pkg = String((env && env.ANDROID_PACKAGE_NAME) || "").trim();
   const fps = fingerprintList(env);
   if (!pkg || !fps.length) return [];
   return [{
     relation: ["delegate_permission/common.handle_all_urls"],
-    target: { package_name: pkg, sha256_cert_fingerprints: fps },
+    target: { namespace: "android_app", package_name: pkg, sha256_cert_fingerprints: fps },
   }];
 }
 

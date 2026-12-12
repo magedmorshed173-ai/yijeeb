@@ -148,9 +148,17 @@
 > gradle + `androidbrowserhelper` LauncherActivity، أيقونات مُشغّل تكيفية مولدة من أيقونات
 > PWA (`scripts/make-android-icons.py`)، شاشة بداية بألوان الهوية، تكوين Bubblewrap
 > (`twa-manifest.json`)، و`/.well-known/assetlinks.json` ديناميكي على الخادم
-> (`ANDROID_PACKAGE_NAME` + `ANDROID_CERT_FINGERPRINTS` — تطبيع/تصفية بصمات + 6 اختبارات)،
+> (`ANDROID_PACKAGE_NAME` + `ANDROID_CERT_FINGERPRINTS` — تطبيع/تصفية بصمات + اختبارات)،
 > سكربت بناء موحّد و[دليل كامل](android.md). المتبقي: بناء/توقيع فعلي بنطاق إنتاج، نشر متجر،
 > إشعارات أصلية خلفية، ومشاركة نظام (intent filters) — كلها بعد شهادة توقيع حقيقية.
+>
+> **التقدم (2026-12-12 — مراجعة شاملة على WS-3.1):** خمس نتائج أُغلقت —
+> (1) بيان assetlinks كان ينقصه `target.namespace: "android_app"` الإلزامي (بدونه يفشل
+> تحقق App Links مهما صحت البصمات) — أُضيف مع اختبارَي انحدار؛ (2) مسار `/assetlinks.json`
+> مكرر في `server.js` (معالج ميت بمتغيرات TWA_PACKAGE/TWA_SHA256 القديمة) — أُزيل مع كتلته
+> في `.env.example`؛ (3) سكربت البناء لم يكن يستبدل معرّف الحزمة رغم التوثيق — أصبح يستبدل
+> النطاق والمعرّف معًا؛ (4) Gradle Wrapper الرسمي (8.7) أُدرج في `android/` فصار البناء
+> يعمل فورًا عبر المسارين دون تثبيت Gradle؛ (5) إسناد `asset_statements` في الـManifest.
 
 | الخطوة | المخرج | المدة |
 |---|---|---|

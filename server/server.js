@@ -36,7 +36,9 @@ app.use((req, res, next) => {
 });
 app.use(security.requireJson);
 app.use(express.json({ limit: "64kb" }));
-// TWA (WS-3.1): Digital Asset Links لتطبيق أندرويد — قبل التوجيه الثابت لضمان الأولوية
+// TWA (WS-3.1): Digital Asset Links لتطبيق أندرويد — قبل التوجيه الثابت لضمان الأولوية.
+// المسار الوحيد لهذا الملف — المعالج في server/twa.js (متغيرات ANDROID_PACKAGE_NAME /
+// ANDROID_CERT_FINGERPRINTS). أي تعديل مستقبلي على البيان يمر عبر twa.js واختباراته.
 app.get("/.well-known/assetlinks.json", twa.assetLinksHandler);
 // إصلاح: لا تخزين عميق للواجهة — إعادة تحقق عبر ETag (304 للملفات دون تغيير).
 // كان maxAge:1h يمنع المستخدمين من الحصول على تحديثات الواجهة فور نشرها.
@@ -59,19 +61,6 @@ app.use("/api/auth", authRouter);
 // ===== Health + Stats =====
 // إصلاح N-10 (مراجعة v2.0): بلا إحصاءات أعمال للعامة — العدود المحمية خلف /api/stats
 app.get("/health", (_q, res) => res.json({ ok: true, app: "yijeeb-chat", uptime: process.uptime() }));
-
-// ===== Digital Asset Links — حزمة أندرويد (TWA من PWABuilder) =====
-// يزيل شريط العنوان في تطبيق أندرويد. بعد بناء الحزمة عيّن في Render:
-//   TWA_PACKAGE = اسم الحزمة (مثل app.yijeeb.twa)   TWA_SHA256 = بصمة شهادة التوقيع
-app.get("/.well-known/assetlinks.json", (_q, res) => {
-  const pkg = process.env.TWA_PACKAGE;
-  const fp = process.env.TWA_SHA256;
-  if (!pkg || !fp) return res.json([]);
-  res.json([{
-    relation: ["delegate_permission/common.handle_all_urls"],
-    target: { namespace: "android_app", package_name: pkg, sha256_cert_fingerprints: [fp] }
-  }]);
-});
 
 app.get("/api/stats", (req, res) => {
   const key = req.query.key;

@@ -4,6 +4,14 @@
 // ولا اعتماديات ثابتة طويلة العمر. coturn يتحقق من التوقيع نفسه عبر --use-auth-secret.
 const crypto = require("crypto");
 
+// تحذير إعداد ناقص — مرة واحدة فقط لكل عملية (وليس لكل طلب)
+let warnedNoTurnCreds = false;
+function warnMissingTurnCreds() {
+  if (warnedNoTurnCreds) return;
+  warnedNoTurnCreds = true;
+  console.warn("[rtc] RTC_TURN مضبوط بلا RTC_TURN_SECRET ولا RTC_TURN_USERNAME/CREDENTIAL — سيُخدَم STUN فقط. أكمل الإعداد وفق docs/deploy.md §6");
+}
+
 /**
  * اعتماديات مؤقتة لمستخدم واحد.
  * username = "<unix-expiry>:<userId>"  (الصيغة التي يتوقعها coturn)
@@ -43,6 +51,7 @@ function iceServersFromEnv(userId) {
     });
     return { iceServers, mode: "turn-static" };
   }
+  warnMissingTurnCreds();
   return { iceServers, mode: "stun-only" };
 }
 

@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # ============================================================
 # بناء حزمة أندرويد TWA (WS-3.1) — مسار bubblewrap أو gradle يدوي
-# المتطلبات: JDK 17 + Node 18+ (bubblewrap يدير تنزيل SDK تلقائيًا)
+# المتطلبات: JDK 17 + Node 18+ (bubblewrap يدير تنزيل SDK تلقائيًا؛
+#            Gradle Wrapper مضمّن في android/ فلا حاجة لتثبيت Gradle)
 # الاستخدام:
-#   YIJEEB_HOST=https://app.example.com ./scripts/build-android.sh
+#   YIJEEB_HOST=https://app.example.com ANDROID_PACKAGE_NAME=app.yijeeb.twa \
+#     ./scripts/build-android.sh
 # ثم فعّل الربط على الخادم (docs/android.md §assetlinks):
 #   ANDROID_PACKAGE_NAME=app.yijeeb.twa
 #   ANDROID_CERT_FINGERPRINTS=<بصمة SHA-256 يطبعها هذا السكربت>
@@ -13,23 +15,39 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
 PKG="${ANDROID_PACKAGE_NAME:-app.yijeeb.twa}"
-PLACEHOLDER="https://app.yijeeb.example"
+PLACEHOLDER_HOST="https://app.yijeeb.example"
+PLACEHOLDER_PKG="app.yijeeb.twa"
 
-echo "== 1) عناصر النطاق =="
+echo "== 1) عناصر النطاق ومعرّف الحزمة =="
 if [[ -n "${YIJEEB_HOST:-}" ]]; then
-  echo "   استبدال $PLACEHOLDER → $YIJEEB_HOST"
-  sed -i "s|$PLACEHOLDER|$YIJEEB_HOST|g" \
+  echo "   استبدال النطاق $PLACEHOLDER_HOST → $YIJEEB_HOST"
+  sed -i "s|$PLACEHOLDER_HOST|$YIJEEB_HOST|g" \
     android/app/src/main/AndroidManifest.xml \
     android/app/src/main/res/values/strings.xml \
     android/twa-manifest.json
 else
   echo "   تنبيه: YIJEEB_HOST غير معرف — تبقى العناصر النائبة (بناء تجريبي فقط)"
 fi
+# معرّف الحزمة يجب أن يطابق ANDROID_PACKAGE_NAME على الخادم — وإلا يفشل تحقق assetlinks
+if [[ "$PKG" != "$PLACEHOLDER_PKG" ]]; then
+  echo "   استبدال معرّف الحزمة $PLACEHOLDER_PKG → $PKG"
+  sed -i "s|$PLACEHOLDER_PKG|$PKG|g" \
+    android/app/build.gradle \
+    android/app/src/main/AndroidManifest.xml \
+    android/twa-manifest.json
+else
+  echo "   معرّف الحزمة: $PKG (افتراضي — مطابق للعناصر النائبة)"
+fi
 
 echo "== 2) فحص المتطلبات =="
 command -v java >/dev/null || { echo "✗ JDK 17 مطلوب — ثبّته أولًا"; exit 1; }
 java -version 2>&1 | head -1
 command -v node >/dev/null || { echo "✗ Node مطلوب لـ bubblewrap"; exit 1; }
+if [[ ! -x android/gradlew ]]; then
+  echo "   gradlew مفقود — محاولة توليده محليًا (يتطلب gradle مثبتًا)"
+  command -v gradle >/dev/null && (cd android && gradle wrapper --gradle-version 8.7) \
+    || { echo "✗ android/gradlew مفقود ولا يمكن توليده — ثبّت Gradle أو استأنف الملف من المستودع"; exit 1; }
+fi
 
 if [[ "${ANDROID_BUILD_MODE:-bubblewrap}" == "bubblewrap" ]]; then
   echo "== 3) البناء عبر bubblewrap (يدير Android SDK تلقائيًا) =="
@@ -38,16 +56,18 @@ if [[ "${ANDROID_BUILD_MODE:-bubblewrap}" == "bubblewrap" ]]; then
     --skipPwaValidation
   APK="$ROOT/android/app-release-signed.apk"
 else
-  echo "== 3) البناء اليدوي gradle (يتطلب ANDROID_HOME) =="
+  echo "== 3) البناء اليدوي gradle عبر الـWrapper المضمّن (يتطلب ANDROID_HOME) =="
   : "${ANDROID_HOME:?ANDROID_HOME مطلوب للبناء اليدوي}"
-  (cd android && ./gradlew --no-daemon assembleRelease 2>/dev/null || gradle assembleRelease)
-  APK="android/app/build/outputs/apk/release/app-release.apk"
+  (cd android && ./gradlew --no-daemon assembleRelease)
+  APK="$ROOT/android/app/build/outputs/apk/release/app-release.apk"
 fi
 
 echo "== 4) التوقيع والبصمة =="
 if [[ -n "${ANDROID_KEYSTORE:-}" && -f "$ANDROID_KEYSTORE" ]]; then
   echo "   keystore: $ANDROID_KEYSTORE (alias: ${ANDROID_KEY_ALIAS:-yijeeb})"
-  "$JAVA_HOME/bin/keytool" -list -v -keystore "$ANDROID_KEYSTORE" \
+  KEYTOOL="$(command -v keytool || true)"
+  if [[ -z "$KEYTOOL" && -n "${JAVA_HOME:-}" ]]; then KEYTOOL="$JAVA_HOME/bin/keytool"; fi
+  "$KEYTOOL" -list -v -keystore "$ANDROID_KEYSTORE" \
     -alias "${ANDROID_KEY_ALIAS:-yijeeb}" 2>/dev/null \
     | awk '/SHA256:/ {print "   " $0}'
   cat <<NOTE

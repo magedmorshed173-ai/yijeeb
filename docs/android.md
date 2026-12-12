@@ -23,8 +23,10 @@
 ## المسار السريع — Bubblewrap (موصى به)
 
 ```bash
-# 1) حدد النطاق واستبدل العناصر النائبة تلقائيًا:
-YIJEEB_HOST=https://app.example.com ./scripts/build-android.sh
+# 1) حدد النطاق ومعرّف الحزمة — السكربت يستبدل العناصر النائبة تلقائيًا
+#    (النطاق app.yijeeb.example والمعرّف app.yijeeb.twa في الـManifest والـGradle):
+YIJEEB_HOST=https://app.example.com ANDROID_PACKAGE_NAME=app.yijeeb.twa \
+  ./scripts/build-android.sh
 
 # 2) عند أول تشغيل سيولّد مفتاح التوقيع ويسأل عن كلمات مرور — احفظها بسلامة:
 #    yijeeb-android.keystore (لا تضعه في git أبدًا)
@@ -45,9 +47,11 @@ bubblewrap build
 
 ## البناء اليدوي — Gradle
 
+الـGradle Wrapper (8.7) **مضمّن في `android/`** — لا حاجة لتثبيت Gradle، ولا لتوليد
+الـwrapper محليًا. يلزم فقط JDK 17 وAndroid SDK:
+
 ```bash
 cd android
-gradle wrapper --gradle-version 8.7   # مرة واحدة محليًا
 export ANDROID_HOME=/path/to/android-sdk
 export ANDROID_KEYSTORE=/secure/path/yijeeb-android.keystore
 export ANDROID_KEYSTORE_PASSWORD=...
@@ -56,6 +60,10 @@ export ANDROID_KEY_PASSWORD=...
 ./gradlew assembleRelease
 # الناتج: app/build/outputs/apk/release/app-release.apk
 ```
+
+> **تنبيه معرّف الحزمة:** `ANDROID_PACKAGE_NAME` على الخادم يجب أن يطابق `applicationId`
+> في `android/app/build.gradle` حرفيًا — وإلا يفشل تحقق assetlinks حتى مع بصمات صحيحة.
+> سكربت البناء يستبدل المعرّف تلقائيًا من `ANDROID_PACKAGE_NAME`.
 
 الملفات الجاهزة في `android/`: manifest بـ `LauncherActivity` من `androidbrowserhelper`،
 أيقونات مُشغّل تكيفية مولدة من أيقونات PWA (`scripts/make-android-icons.py`)، شاشة بداية،

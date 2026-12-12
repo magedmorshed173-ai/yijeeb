@@ -105,6 +105,20 @@ const DEVICE_PK_RE = /^[A-Za-z0-9+/=]+$/;
 function validDevicePublicKey(pk) {
   return typeof pk === "string" && pk.length >= 80 && pk.length <= 400 && DEVICE_PK_RE.test(pk);
 }
+// سقف الأجهزة النشطة لكل مستخدم — معرّف الجهاز تحكم عميل، وبدون سقف ينمو الجدول
+// بلا حدود. تجاوز السقف يُبطّل الأقدم استخدامًا (نفس دلالات الفصل: جلساته ومفاتيحه تُحذف).
+const DEVICE_LIMIT = Math.min(Math.max(Number(process.env.DEVICE_LIMIT) || 20, 5), 100);
+function evictOldestDeviceIfFull(userId, now) {
+  try {
+    if (stmts.countActiveDevices.get(userId).c < DEVICE_LIMIT) return;
+    const oldest = stmts.oldestActiveDeviceId.get(userId);
+    if (!oldest) return;
+    stmts.revokeDevice.run(now, oldest.id, userId);
+    stmts.deleteSessionsForDevice.run(userId, oldest.id);
+    stmts.deleteDeviceKeyWrap.run(userId, oldest.id);
+    metrics.inc("device_revocations");
+  } catch { /* السقف تحسين سلامة — فشله لا يمنع التسجيل */ }
+}
 // يُسجّل جهاز العميل عند التسجيل/الدخول ويُعيده إن كان صالحًا ونشطًا، وإلا null.
 // جهاز مُبطل لا يُعاد إحياؤه — حتى بإعادة الدخول من نفس المعرف.
 function resolveDevice(userId, body) {
@@ -121,6 +135,7 @@ function resolveDevice(userId, body) {
     stmts.touchDevice.run(name, platform, publicKey, now, d.id, userId);
     return d.id;
   }
+  evictOldestDeviceIfFull(userId, now);
   stmts.insertDevice.run(d.id, userId, name, platform, publicKey, now, now);
   metrics.inc("devices_registered");
   return d.id;

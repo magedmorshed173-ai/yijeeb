@@ -57,6 +57,12 @@
                 android:value="app.yijeeb.twa.fileprovider" />
         </activity>
 
+        <!-- بيان الملكية من التطبيق إلى الويب (اتجاه البيان المعاكس) — مطابق لقوالب
+             Bubblewrap: بدونه يفتح LauncherActivity جلسة TWA غير مُتحقق من العلاقة العكسية -->
+        <meta-data
+            android:name="asset_statements"
+            android:resource="@string/asset_statements" />
+
         <!-- مزوّد الملفات: مشاركة الصور/الملفات مع التطبيق الويب (WS-3.1 لاحقًا) -->
         <provider
             android:name="androidx.core.content.FileProvider"

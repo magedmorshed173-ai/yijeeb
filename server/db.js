@@ -362,6 +362,10 @@ const stmts = {
     `SELECT id, name, platform, device_public_key, created_at, last_seen_at FROM devices
      WHERE user_id = ? AND revoked_at IS NULL ORDER BY last_seen_at DESC LIMIT 50`
   ),
+  countActiveDevices: db.prepare(`SELECT COUNT(*) AS c FROM devices WHERE user_id = ? AND revoked_at IS NULL`),
+  oldestActiveDeviceId: db.prepare(
+    `SELECT id FROM devices WHERE user_id = ? AND revoked_at IS NULL ORDER BY last_seen_at ASC LIMIT 1`
+  ),
   revokeDevice: db.prepare(
     `UPDATE devices SET revoked_at = ? WHERE id = ? AND user_id = ? AND revoked_at IS NULL`
   ),

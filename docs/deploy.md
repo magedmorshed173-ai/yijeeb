@@ -108,4 +108,5 @@ curl -s https://<نطاقك>/.well-known/assetlinks.json | python3 -m json.tool
 انظر `.env.example` — يغطي: `PORT`، `DATA_DIR`، `JWT_SECRET`، Web Push،
 `STATS_KEY`/`METRICS_KEY`، النسخ الاحتياطي (`BACKUP_*`)، الوكلاء (`AGENTS_*`)،
 الـRTC (`RTC_STUN`/`RTC_TURN`/`RTC_TURN_SECRET`/`RTC_TURN_TTL`)،
-والأندرويد (`ANDROID_PACKAGE_NAME`/`ANDROID_CERT_FINGERPRINTS`).
+والأندرويد (`ANDROID_PACKAGE_NAME`/`ANDROID_CERT_FINGERPRINTS`)،
+وسقف الأجهزة (`DEVICE_LIMIT` — افتراضي 20، تجاوزه يُبطّل الأقدم استخدامًا).

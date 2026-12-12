@@ -45,11 +45,13 @@ test("البيان: بلا تهيئة = [] وبلا بصمات صالحة = []",
   assert.deepEqual(assetLinksStatement(junk), []);
 });
 
-test("البيان الكامل: relation + package + بصمات مطبّعة", () => {
+test("البيان الكامل: namespace + relation + package + بصمات مطبّعة", () => {
   const fp1 = "aa".repeat(32);
   const fp2 = "BB".repeat(32);
   const s = assetLinksStatement({ ANDROID_PACKAGE_NAME: "app.yijeeb.twa", ANDROID_CERT_FINGERPRINTS: fp1 + "," + fp2 });
   assert.equal(s.length, 1);
+  // انحدار: namespace إلزامي لتحقق Android App Links — بدونه يُفسَّر الهدف كموقع ويب
+  assert.equal(s[0].target.namespace, "android_app");
   assert.deepEqual(s[0].relation, ["delegate_permission/common.handle_all_urls"]);
   assert.equal(s[0].target.package_name, "app.yijeeb.twa");
   assert.equal(s[0].target.sha256_cert_fingerprints.length, 2);
@@ -104,6 +106,8 @@ test("المسار يُخدم قبل التوجيه الثابت بـ JSON وص�
   const j = await r.json();
   // بصمة واحدة صالحة فقط (التالفة "zz..." تُتَجاهل صامتًا)
   assert.equal(j.length, 1);
+  // انحدار: namespace="android_app" إلزامي في الاستجابة الفعلية للخادم
+  assert.equal(j[0].target.namespace, "android_app");
   assert.equal(j[0].target.package_name, "app.yijeeb.twa");
   assert.equal(j[0].target.sha256_cert_fingerprints[0], "CC".repeat(32).match(/../g).join(":"));
   assert.deepEqual(j[0].relation, ["delegate_permission/common.handle_all_urls"]);

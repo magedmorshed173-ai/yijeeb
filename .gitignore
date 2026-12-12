@@ -23,3 +23,11 @@ server/data/
 *.db-shm
 *.db-wal
 uploads/
+
+# Android build artifacts — لا مفاتيح ولا مخرجات بناء في المستودع أبدًا
+android/.gradle/
+android/build/
+android/app/build/
+android/app-release-signed.apk
+android/*.keystore
+android/keystore.properties
