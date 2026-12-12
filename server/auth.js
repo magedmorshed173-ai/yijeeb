@@ -176,6 +176,15 @@ function authRequired(req, res, next) {
 }
 
 /* ================== تسجيل ودخول ================== */
+// WS-X: bcrypt يقص بصمت بعد 72 بايت — والحدّ يجب أن يكون بالبايتات لا بالأحرف
+// (الحرف العربي 2–4 بايت). والحد الأدنى 8 (كان 6).
+const LOCALES = new Set(["ar", "en", "fr"]);
+function validPassword(p) {
+  if (typeof p !== "string") return false;
+  // حد أدنى 8 أحرف + سقف 72 بايت (bcrypt يقص بعد 72 بايت بصمت — والحرف العربي 2–4 بايت)
+  return p.length >= 8 && Buffer.byteLength(p, "utf8") <= 72;
+}
+
 router.post("/register", async (req, res) => {
   const { username, password, publicKey, locale } = req.body || {};
   if (typeof username !== "string" || typeof password !== "string") {
@@ -183,15 +192,16 @@ router.post("/register", async (req, res) => {
   }
   const u = username.trim();
   if (!USERNAME_RE.test(u)) return res.status(400).json({ error: "bad username" });
-  if (password.length < 6 || password.length > 72) return res.status(400).json({ error: "bad password" });
+  if (!validPassword(password)) return res.status(400).json({ error: "bad password" });
   if (typeof publicKey !== "string" || publicKey.length < 80) return res.status(400).json({ error: "public key required" });
+  const loc = LOCALES.has(locale) ? locale : "ar";
 
   if (stmts.findUserByUsername.get(u)) return res.status(409).json({ error: "username taken" });
 
   const hash = await bcrypt.hash(password, 10);
   let info;
   try {
-    info = stmts.insertUser.run(u, hash, publicKey, locale || "ar", Date.now());
+    info = stmts.insertUser.run(u, hash, publicKey, loc, Date.now());
   } catch (e) {
     return res.status(409).json({ error: "username taken" });
   }
@@ -250,7 +260,7 @@ router.post("/update-public-key", authRequired, async (req, res) => {
 router.post("/change-password", authRequired, async (req, res) => {
   const { oldPassword, newPassword } = req.body || {};
   if (typeof oldPassword !== "string" || typeof newPassword !== "string") return res.status(400).json({ error: "invalid" });
-  if (newPassword.length < 6 || newPassword.length > 72) return res.status(400).json({ error: "bad password" });
+  if (!validPassword(newPassword)) return res.status(400).json({ error: "bad password" });
   const row = stmts.findUserByUsername.get(req.user.username);
   const ok = await bcrypt.compare(oldPassword, row.password_hash);
   if (!ok) return res.status(401).json({ error: "wrong password" });

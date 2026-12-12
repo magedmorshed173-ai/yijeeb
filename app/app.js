@@ -16,7 +16,24 @@ const state = {
   keyTransferDone: false, // WS-3.2b: هذا الجهاز استلم مفاتيح الحساب من جهاز آخر
   ratchetReady: false, // WS-3.4: خيط الرتشة للمحادثة الحالية جاهز للإرسال
 };
-window.state = state;
+// WS-X: بدل كشف window.state الكامل — واجهة قراءة فقط بحقول مسموحة تحديدًا.
+// الوحدات الأولى-party (assistant/agents) بحاجة فعلية إلى مفاتيح التشفير لتشفير
+// المسودة من الجهاز؛ التوكن مستبعد صراحة من الواجهة (مصدره localStorage فقط)،
+// والخط الدفاعي الحقيقي ضد أي سكربت غريب هو CSP بلا unsafe-inline ولا origins خارجية.
+window.state = new Proxy({}, {
+  get(_, k) {
+    switch (k) {
+      case "locale": case "user": case "convs": case "online":
+      case "activeConv": case "activeKey": case "activeKeyVersion":
+      case "socket": case "myKeys": case "ratchetReady":
+        return state[k];
+      default:
+        return undefined; // token وأي شيء آخر: غير مكشوف عبر window
+    }
+  },
+});
+// علم جاهزية بلا بيانات حساسة — لاختبارات E2E
+window.__ready = { conv: false, key: false, socket: false };
 applyI18n(state.locale);
 document.documentElement.dataset.theme = localStorage.getItem("yijeeb_theme") || "dark";
 
@@ -234,7 +251,21 @@ async function openRatchet(m, wire) {
   }
 }
 
-async function sealEnvelope(obj) {
+// WS-X: ربط الغلاف بسياقه — يمنع على الخادم إعادة إرسال رسالة قديمة أو نقلها
+// بين محادثة/مرسل/إصدار مفتاح مختلف (تم يفك الغلاف فورًا عند العبث)
+function legacyAad(m) {
+  const conv = state.activeConv;
+  if (!conv || !state.user) return null;
+  const parts = [
+    "conv:" + conv.id,
+    "snd:" + (m.senderId != null ? m.senderId : ""),
+    "kv:" + (m.keyVersion != null ? m.keyVersion : 1),
+    "t:" + (m.type || "text"),
+  ];
+  return "yijeeb-v2|" + parts.join("|");
+}
+
+async function sealEnvelope(obj, type = "text") {
   const conv = state.activeConv;
   if (state.ratchetReady && conv && conv.type === "dm") {
     try {
@@ -245,7 +276,10 @@ async function sealEnvelope(obj) {
       console.warn("ratchet seal failed, legacy fallback:", e && e.message);
     }
   }
-  return YijCrypto.encrypt(state.activeKey, JSON.stringify(obj));
+  const aad = conv && state.user
+    ? "yijeeb-v2|conv:" + conv.id + "|snd:" + state.user.id + "|kv:" + (conv.type === "dm" ? 1 : (state.activeKeyVersion || 1)) + "|t:" + type
+    : null;
+  return YijCrypto.encrypt(state.activeKey, JSON.stringify(obj), aad);
 }
 async function openEnvelope(m) {
   if (state.envCache.has(m.id)) return state.envCache.get(m.id);
@@ -263,6 +297,15 @@ async function openEnvelope(m) {
     }
   } catch { /* ليس شكل رتشة — مسار قديم */ }
   if (!state.activeKey) return null;
+  // WS-X: رسائل جديدة مربوطة بـ AAD — القديمة تُفك بلا AAD (توافق تاريخي)
+  const aad = legacyAad(m);
+  try {
+    const env = JSON.parse(await YijCrypto.decrypt(state.activeKey, m.ciphertext, m.iv, aad));
+    state.envCache.set(m.id, env);
+    return env;
+  } catch {
+    if (!aad) return null;
+  }
   try {
     const env = JSON.parse(await YijCrypto.decrypt(state.activeKey, m.ciphertext, m.iv));
     state.envCache.set(m.id, env);
@@ -680,12 +723,12 @@ function connectSocket() {
   if (state.socket) state.socket.disconnect();
   state.socket = io({ auth: { token: state.token } });
 
-  state.socket.on("connect", () => { $("status").textContent = t("connected"); });
+  state.socket.on("connect", () => { $("status").textContent = t("connected"); window.__ready.socket = true; });
   state.socket.on("connect_error", (err) => {
     if (err.message === "unauthorized") leaveApp();
     else $("status").textContent = t("connErr");
   });
-  state.socket.on("disconnect", () => ($("status").textContent = t("disconnected")));
+  state.socket.on("disconnect", () => { $("status").textContent = t("disconnected"); window.__ready.socket = false; });
 
   state.socket.on("presence:init", (ids) => { state.online = new Set(ids); updateDmStatus(); });
   state.socket.on("presence", ({ userId, online }) => {
@@ -707,10 +750,10 @@ function connectSocket() {
     state.envCache.delete(id);
   });
 
-  state.socket.on("message:edited", async ({ id, ciphertext, iv }) => {
+  state.socket.on("message:edited", async ({ id, ciphertext, iv, senderId, keyVersion }) => {
     const el = document.querySelector(`[data-mid="${id}"]`);
     if (!el || !state.activeConv) return;
-    const env = await openEnvelope({ id, ciphertext, iv, conversationId: state.activeConv.id });
+    const env = await openEnvelope({ id, ciphertext, iv, conversationId: state.activeConv.id, senderId, keyVersion, type: "text" });
     if (!env) return;
     state.envCache.set(id, env);
     const span = el.querySelector(".text");
@@ -859,7 +902,20 @@ async function openConversation(conv) {
       state.activeKey = await YijCrypto.deriveShared(state.myKeys.privateKey, conv.peerPublicKey);
       // WS-3.4: تجهيز خيط الرتشة المحلي — الإرسال عبر الرتشة إن نجح، وإلا مسار ثابت
       state.ratchetReady = await ensureRatchetThreads(conv);
+      // WS-X: كشف تغيّر مفتاح الطرف — بصمة الأمان صارت مختلفة عما سبق
+      // (نفس نموذج Signal: تحقق يدوي + تنبيه صريح عند التغيّر)
+      try {
+        const pkKey = "yijeeb-pk-" + conv.id;
+        const seen = localStorage.getItem(pkKey);
+        if (seen && seen !== conv.peerPublicKey) {
+          $("status").textContent = t("keyChanged");
+          console.warn("[security] peer identity key changed for conversation", conv.id);
+        }
+        localStorage.setItem(pkKey, conv.peerPublicKey);
+      } catch { /* تخزين اختياري */ }
     }
+    window.__ready.key = !!state.activeKey;
+    window.__ready.conv = true;
   } else {
     $("status").textContent = t("membersCount", conv.members);
     await ensureGroupKey(conv);
@@ -1222,7 +1278,7 @@ async function sendFile(file, kind, extra = {}) {
       mime: file.type || "application/octet-stream", size: file.size,
       attachmentId, fileIv, ...extra,
     };
-    const { ciphertext: msgCt, iv: msgIv } = await sealEnvelope({ ...env, k: kind });
+    const { ciphertext: msgCt, iv: msgIv } = await sealEnvelope({ ...env, k: kind }, kind);
     state.socket.emit("message", {
       conversationId: state.activeConv.id, ciphertext: msgCt, iv: msgIv, type: kind,
       attachmentId, key_version: state.activeConv.type === "dm" ? 1 : (state.activeKeyVersion || 1),

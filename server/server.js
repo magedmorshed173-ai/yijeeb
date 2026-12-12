@@ -24,7 +24,7 @@ const io = new Server(server, {
   pingTimeout: 30000,
 });
 
-app.set("trust proxy", 1);
+app.set("trust proxy", (process.env.TRUST_PROXY === "1" || process.env.TRUST_PROXY === "true") ? 1 : 0);
 app.use(security.securityHeaders);
 // مراقبة HTTP — عدّادات فقط، لا محتوى
 app.use((req, res, next) => {
@@ -65,22 +65,35 @@ app.get("/health", (_q, res) => res.json({ ok: true, app: "yijeeb-chat", uptime:
 
 // P1-5: فحص عميق — سلامة DB، الذاكرة، المساحة، نسبة الأخطاء (محمي بنفس مفتاح /metrics)
 app.get("/health/deep", (req, res) => {
-  if (process.env.METRICS_KEY && req.query.key !== process.env.METRICS_KEY) return res.status(403).json({ error: "forbidden" });
+  if (!secureKeyCheck(req, "METRICS_KEY")) return res.status(403).json({ error: "forbidden" });
   const report = alerts.collectChecks({ db, dbPath, counters: metrics.counters });
   const failed = report.checks.filter((c) => !c.ok);
   res.json({ ok: failed.length === 0, app: "yijeeb-chat", uptime: process.uptime(), checks: report.checks });
 });
 
+// مفاتيح الوصول: ترويسة مفضلة + استعلام للتوافق — مقارنة ثابتة الزمن دائمًا
+function secureKeyCheck(req, envName) {
+  const expected = process.env[envName];
+  if (!expected) return false;
+  const provided = req.get("x-api-key") || req.query.key || "";
+  const a = Buffer.from(String(provided));
+  const b = Buffer.from(String(expected));
+  if (a.length !== b.length) {
+    // مقارنة هدر بزمن ثابت حتى حين يختلف الطول
+    crypto.timingSafeEqual(a, a);
+    return false;
+  }
+  return crypto.timingSafeEqual(a, b);
+}
+
 app.get("/api/stats", (req, res) => {
-  const key = req.query.key;
-  if (!process.env.STATS_KEY || key !== process.env.STATS_KEY) return res.status(403).json({ error: "forbidden" });
+  if (!secureKeyCheck(req, "STATS_KEY")) return res.status(403).json({ error: "forbidden" });
   res.json(stats());
 });
 
 // ===== مراقبة التشغيل (P1-5) — عدّادات مجهولة الهوية =====
 app.get("/metrics", (req, res) => {
-  const key = req.query.key;
-  if (!process.env.METRICS_KEY || key !== process.env.METRICS_KEY) return res.status(403).json({ error: "forbidden" });
+  if (!secureKeyCheck(req, "METRICS_KEY")) return res.status(403).json({ error: "forbidden" });
   res.json(metrics.snapshot());
 });
 
@@ -98,14 +111,22 @@ const UPLOAD_DIR = path.join(DATA_DIR, "uploads");
 if (!fs.existsSync(UPLOAD_DIR)) fs.mkdirSync(UPLOAD_DIR, { recursive: true });
 const MAX_FILE_SIZE = 30 * 1024 * 1024;
 
+// WS-X: فحص العضوية قبل قراءة الجسم — كان 30MB يُستهلك من عضو مخترق/غير منتسب
+function attachmentMemberGuard(req, res, next) {
+  const convId = Number(req.query.conversationId);
+  if (!Number.isInteger(convId)) return res.status(400).json({ error: "bad convId" });
+  if (!stmts.isMember.get(convId, req.user.id)) return res.status(403).json({ error: "forbidden" });
+  req.attachmentConvId = convId;
+  next();
+}
+
 app.post(
   "/api/attachments",
   authRequired,
+  attachmentMemberGuard,
   express.raw({ type: "application/octet-stream", limit: MAX_FILE_SIZE }),
   async (req, res) => {
-    const convId = Number(req.query.conversationId);
-    if (!Number.isInteger(convId)) return res.status(400).json({ error: "bad convId" });
-    if (!stmts.isMember.get(convId, req.user.id)) return res.status(403).json({ error: "forbidden" });
+    const convId = req.attachmentConvId;
     if (!req.body || !Buffer.isBuffer(req.body) || req.body.length === 0) return res.status(400).json({ error: "empty body" });
 
     const id = crypto.randomBytes(16).toString("hex");
@@ -540,8 +561,10 @@ io.on("connection", (socket) => {
     if (row.type !== "text") return socket.emit("message:rejected", { reason: "cannot_edit_file" });
     const now = Date.now();
     stmts.updateMessage.run(ciphertext, iv, now, messageId);
+    // WS-X: senderId + keyVersion في البث — يحتاجهما فك الغلاف المربوط بـ AAD لدى المستقبلين
     io.to("conv:" + row.conversation_id).emit("message:edited", {
       id: messageId, ciphertext, iv, edited_at: now,
+      senderId: row.sender_id, keyVersion: row.key_version || 1,
     });
   });
 

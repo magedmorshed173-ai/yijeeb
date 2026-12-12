@@ -57,7 +57,7 @@ CREATE TABLE IF NOT EXISTS conversation_members (
 CREATE TABLE IF NOT EXISTS messages (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
-  sender_id INTEGER NOT NULL REFERENCES users(id) ON DELETE SET NULL,
+  sender_id INTEGER NOT NULL REFERENCES users(id),
   type TEXT DEFAULT 'text',
   ciphertext TEXT NOT NULL,
   iv TEXT NOT NULL,
@@ -179,6 +179,63 @@ try { db.exec("ALTER TABLE sessions ADD COLUMN device_id TEXT"); } catch { /* م
 // ترحيل WS-3.2b: المفتاح العام للجهاز نفسه — يُستخدم لتغليف مفاتيح الحساب بين
 // أجهزة المالك. قابل للفراغ (أجهزة سجلت قبل هذه النسخة) حتى الدخول التالي.
 try { db.exec("ALTER TABLE devices ADD COLUMN device_public_key TEXT"); } catch { /* موجود */ }
+
+// ===== ترحيلات مرقّمة (PRAGMA user_version) =====
+// CREATE TABLE IF NOT EXISTS لا يعدّل قواعدًا موجودة — كل تغيير هيكلي لاحق
+// يُضاف هنا برقم متسلسل، ويُسجَّل الإنجاز في user_version فلا يتكرر.
+const MIGRATIONS = [
+  {
+    v: 1,
+    // WS-X: sender_id كان NOT NULL + ON DELETE SET NULL — تناقض يجعل حذف أي
+    // مستخدم أرسل رسائل يفشل بخطأ قيد. النموذج الجديد: RESTRICT (حذف المرسل
+    // يُرفض فشلًا صريحًا بدل غموض SET NULL مع NOT NULL).
+    up(db) {
+      const row = db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='messages'").get();
+      if (!row || !row.sql || !row.sql.includes("ON DELETE SET NULL")) return; // قاعدة جديدة أو مُصلحة
+      db.exec(`
+        CREATE TABLE messages_v1 (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+          sender_id INTEGER NOT NULL REFERENCES users(id),
+          type TEXT DEFAULT 'text',
+          ciphertext TEXT NOT NULL,
+          iv TEXT NOT NULL,
+          ephemeral_ttl INTEGER DEFAULT 0,
+          time INTEGER NOT NULL,
+          key_version INTEGER DEFAULT 1,
+          attachment_id TEXT,
+          deleted INTEGER DEFAULT 0,
+          edited_at INTEGER
+        );
+        INSERT INTO messages_v1 (id, conversation_id, sender_id, type, ciphertext, iv, ephemeral_ttl, time, key_version, attachment_id, deleted, edited_at)
+          SELECT id, conversation_id, sender_id, type, ciphertext, iv, ephemeral_ttl, time, key_version, attachment_id, deleted, edited_at FROM messages;
+        DROP TABLE messages;
+        ALTER TABLE messages_v1 RENAME TO messages;
+        CREATE INDEX IF NOT EXISTS idx_msg_conv_time ON messages(conversation_id, time DESC);
+      `);
+    },
+  },
+];
+
+function runMigrations() {
+  let applied = 0;
+  try { applied = Number(db.prepare("PRAGMA user_version").get().user_version) || 0; } catch { applied = 0; }
+  for (const m of MIGRATIONS) {
+    if (m.v <= applied) continue;
+    db.exec("BEGIN");
+    try {
+      m.up(db);
+      db.exec(`PRAGMA user_version = ${m.v}`);
+      db.exec("COMMIT");
+      console.log(`[db] migration v${m.v} applied`);
+    } catch (e) {
+      db.exec("ROLLBACK");
+      console.error(`[db] migration v${m.v} FAILED:`, e.message);
+      throw e;
+    }
+  }
+}
+runMigrations();
 
 // ===== استعلامات جاهزة =====
 const stmts = {

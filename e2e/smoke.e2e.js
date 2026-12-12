@@ -210,12 +210,12 @@ function totp(secret) {
     await page.waitForSelector("#list .conv");
     await page.click(`#list .conv:has-text("${rts}")`);
     await page.waitForSelector("#chat-area:not(.hidden)");
-    await page.waitForFunction(() => window.state && window.state.activeKey && window.state.activeConv && window.state.socket && window.state.socket.connected);
+    await page.waitForFunction(() => window.__ready && window.__ready.conv && window.__ready.key && window.__ready.socket);
     await page2.reload();
     await page2.waitForSelector("#list .conv");
     await page2.click("#list .conv");
     await page2.waitForSelector("#chat-area:not(.hidden)");
-    await page2.waitForFunction(() => window.state && window.state.activeKey && window.state.activeConv && window.state.socket && window.state.socket.connected);
+    await page2.waitForFunction(() => window.__ready && window.__ready.conv && window.__ready.key && window.__ready.socket);
     // A يرسل عبر الرتشة → B يفك ويعرض الصريح
     const secretA = "رسالة سرية عبر الرتشة " + Date.now();
     await page.fill("#msg-input", secretA);

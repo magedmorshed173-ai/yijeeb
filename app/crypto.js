@@ -1,9 +1,20 @@
 // Yijeeb E2EE — ECDH P-256 + HKDF + AES-GCM (Web Crypto فقط)
-window.YijCrypto = (() => {
+// تصدير مزدوج: window في المتصفح، module.exports في Node (للاختبارات)
+(function (root, factory) {
+  const mod = factory();
+  if (typeof window !== "undefined") window.YijCrypto = mod;
+  if (typeof module !== "undefined" && module.exports) module.exports = mod;
+})(typeof self !== "undefined" ? self : this, () => {
   const enc = new TextEncoder();
   const dec = new TextDecoder();
 
-  const b64 = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf)));
+  // إصلاح قنبلة المكدس: تقسيم البايتات بدل spread — مخازن كبيرة (مرفقات مستقبلًا) لا تفشل
+  const b64 = (buf) => {
+    const u = new Uint8Array(buf);
+    let s = "";
+    for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000));
+    return btoa(s);
+  };
   const unb64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
 
   async function genKeypair() {
@@ -40,13 +51,18 @@ window.YijCrypto = (() => {
     return b64(shared);
   }
 
-  async function encrypt(key, plaintext) {
+  // WS-X: AAD اختياري — يربط النص المعتم بمحادثته/مرسله/إصدار المفتاح/نوعه
+  // (يمنع على الخادم إعادة إرسال رسالة أو نقلها بين سياقات). بلا aad = السلوك القديم
+  // للتوافق مع الرسائل الموجودة مسبقًا.
+  async function encrypt(key, plaintext, aad) {
     const iv = crypto.getRandomValues(new Uint8Array(12));
-    const ct = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, enc.encode(plaintext));
+    const opts = aad ? { name: "AES-GCM", iv, additionalData: enc.encode(String(aad)) } : { name: "AES-GCM", iv };
+    const ct = await crypto.subtle.encrypt(opts, key, enc.encode(plaintext));
     return { ciphertext: b64(ct), iv: b64(iv) };
   }
-  async function decrypt(key, ctB64, ivB64) {
-    const pt = await crypto.subtle.decrypt({ name: "AES-GCM", iv: unb64(ivB64) }, key, unb64(ctB64));
+  async function decrypt(key, ctB64, ivB64, aad) {
+    const opts = aad ? { name: "AES-GCM", iv: unb64(ivB64), additionalData: enc.encode(String(aad)) } : { name: "AES-GCM", iv: unb64(ivB64) };
+    const pt = await crypto.subtle.decrypt(opts, key, unb64(ctB64));
     return dec.decode(pt);
   }
 
@@ -149,4 +165,4 @@ window.YijCrypto = (() => {
     sha256Hex, safetyNumber,
     b64, unb64,
   };
-})();
+});

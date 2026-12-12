@@ -29,7 +29,8 @@ if node_ok; then
 else
   echo "  سأثبّت Node.js 22…"
   if command -v apt-get >/dev/null 2>&1; then
-    command -v curl >/dev/null 2>&1 || $SUDO apt-get update -qq && $SUDO apt-get install -y -qq curl ca-certificates
+    # WS-X: إصلاح أسبقية — كان (A || B) && C فيُثبّت curl دائمًا حتى لو موجود
+    command -v curl >/dev/null 2>&1 || { $SUDO apt-get update -qq && $SUDO apt-get install -y -qq curl ca-certificates; }
     curl -fsSL https://deb.nodesource.com/setup_22.x | $SUDO -E bash -
     $SUDO apt-get install -y -qq nodejs
   elif command -v dnf >/dev/null 2>&1; then
@@ -76,7 +77,12 @@ fi
 # 4) الاعتماديات + تشغيل
 echo "› [3/4] تجهيز الخادم…"
 cd "$APP_DIR/server"
-npm install --no-audit --no-fund --loglevel=error
+# WS-X: npm ci يلتزم بالـ lockfile حرفيًا — npm install احتياط فقط إن غاب/ci فشل
+if [ -f package-lock.json ]; then
+  npm ci --no-audit --no-fund --loglevel=error || npm install --no-audit --no-fund --loglevel=error
+else
+  npm install --no-audit --no-fund --loglevel=error
+fi
 echo "  جاهز ✓"
 
 echo "› [4/4] تشغيل يجيب…"

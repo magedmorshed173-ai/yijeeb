@@ -36,7 +36,12 @@ fi
 # 3) الاعتماديات
 echo "› [3/4] تجهيز الخادم…"
 cd "$APP_DIR/server"
-npm install --no-audit --no-fund --loglevel=error
+# WS-X: npm ci يلتزم بالـ lockfile حرفيًا — npm install احتياط فقط
+if [ -f package-lock.json ]; then
+  npm ci --no-audit --no-fund --loglevel=error || npm install --no-audit --no-fund --loglevel=error
+else
+  npm install --no-audit --no-fund --loglevel=error
+fi
 echo "  جاهز ✓"
 
 # 4) منع أندرويد من قتل الخادم والانطلاق
